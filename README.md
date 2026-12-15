@@ -142,8 +142,30 @@ The local integration suite covers queue restoration, 404s, HTTP Range resume, p
 
 The release tests include a 10,000-task history benchmark and a 32 MiB loopback comparison of one and eight connections. Run `cargo test --locked --release range_benchmark -- --ignored --nocapture` to see per-run measurements. This fixture intentionally limits throughput per connection. Actual results depend on the network, server and drive.
 
+### Restart test for installed builds
+
+On a Mac with the app in `dist`, run the following command. On Linux, use `/opt/jetfetch/jetfetch` in place of the path below.
+
+```sh
+python3 scripts/test_restart.py dist/JetFetch.app/Contents/MacOS/JetFetch
+```
+
+The test starts the desktop app four times with a temporary profile and a local HTTP server. It interrupts two transfers, checks that the third launch resumes the file and verifies the SHA-256, then confirms that the last launch makes no further requests. It checks 10,000 records older than 180 days, a paused task and a 404 response across all four launches. Linux CI runs this test on the installed DEB under Xvfb.
+
 ## Building the packages
 
 [GitHub Actions](https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml) builds the native packages and Chrome ZIP. The [engine workflow](.github/workflows/engines.yml) builds separate executables from pinned upstream sources verified before unpacking. See [build-engines.sh](scripts/build-engines.sh) and [the engine notices](scripts/engines-notice.txt). The desktop binary uses the packaged tools when present.
 
 Each desktop package carries dependency notices. [Source archives and build scripts for the bundled engines](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-engine-sources.tar.gz) accompany the release. The upstream projects retain their own license terms.
+
+### Staging a release
+
+Create a GitHub release draft targeting the full commit SHA from a successful main-branch CI run. Download and verify the eight `JetFetch-*` files from that run, including the engine sources, in an otherwise empty directory. Generate a manifest with filenames sorted by byte value.
+
+```sh
+export LC_ALL=C
+shasum -a 256 JetFetch-* > SHA256SUMS.txt
+shasum -a 256 SHA256SUMS.txt
+```
+
+Run [Stage release files](.github/workflows/stage-release.yml) on main with the CI run ID, draft release ID and the digest of the manifest. It downloads the original artifacts, verifies the manifest and fills gaps in the draft. It preserves matching uploads and stops on any completed file with a different hash. Only incomplete uploads can be replaced. Review the notes and verify the packages before publishing the draft.

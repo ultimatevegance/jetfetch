@@ -129,6 +129,9 @@ jobs:
           sudo apt-get install -y ./dist/JetFetch-Linux-amd64.deb
           /opt/jetfetch/engines/aria2c --version
           xvfb-run -a -s '-screen 0 1440x960x24' python3 scripts/test_package.py /opt/jetfetch/jetfetch
+      - name: Verify interrupted transfers and persistent history across four launches
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1440x960x24' python3 scripts/test_restart.py /opt/jetfetch/jetfetch
       - name: Build Windows installer and portable ZIP
         if: runner.os == 'Windows'
         run: ./scripts/package-windows.ps1
