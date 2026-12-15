@@ -23,7 +23,7 @@
     <nav>
       <a href="#tour" data-t="tour">Product tour</a>
       <a href="#chrome">Chrome</a>
-      <a href="#install" data-t="setup">Installation</a>
+      <a href="#install" data-t="setup">Download</a>
     </nav>
     <div class="actions">
       <button class="theme button button--ghost button--icon-only" id="theme" data-label="theme"><span data-icon="sun"></span></button>
@@ -46,7 +46,7 @@
   <main id="main">
     <section class="hero wrap">
       <h1><span data-t="first">Downloads at</span><br><span data-t="second">full speed.</span></h1>
-      <p data-t="intro">A native download manager for files, torrents and video on macOS, Windows and Linux.</p>
+      <p data-t="intro">A free, native download manager for files, torrents and video on macOS, Windows and Linux.</p>
       <div class="cta">
         <a class="button button--primary button--lg" href="#install"><span data-icon="download-simple"></span><span data-t="get">Get JetFetch</span></a>
         <a class="button button--outline button--lg" href="#tour"><span data-t="explore">Explore the app</span><span data-icon="arrow-down"></span></a>
@@ -60,6 +60,7 @@
           <button data-screen="torrent" aria-pressed="false"><span data-icon="squares-four"></span><span data-t="torrent">Torrents</span></button>
           <button data-screen="video" aria-pressed="false"><span data-icon="play-circle"></span><span data-t="video">Video</span></button>
           <button data-screen="feeds" aria-pressed="false"><span data-icon="rss"></span><span data-t="feeds">Feeds</span></button>
+          <button data-screen="history" aria-pressed="false"><span data-icon="history"></span><span data-t="history">History</span></button>
         </div>
         <button class="button button--ghost button--icon-only zoom" id="expand" data-label="zoom"><span data-icon="magnifying-glass-plus"></span></button>
       </div>
@@ -106,13 +107,13 @@
           <span class="chrome-icon" data-icon="google-chrome-logo"></span>
           <h2 data-t="browser">From Chrome to your queue.</h2>
           <p data-t="browserText"></p>
-          <a class="button button--primary button--lg chrome-download" href="https://ultimatevegance.github.io/jetfetch/JetFetch-Chrome.zip" download><span data-icon="download-simple"></span><span data-t="downloadExtension"></span></a>
+          <a class="button button--primary button--lg chrome-download" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-icon="download-simple"></span><span data-t="downloadExtension"></span></a>
           <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#chrome"><span data-t="connect">Connect Chrome</span><span data-icon="arrow-up-right"></span></a>
         </div>
       </div>
     </section>
     <section id="install" class="wrap">
-      <h2 data-t="install">Get JetFetch</h2>
+      <h2><span data-t="install">Get JetFetch</span> <span data-version>v1.0.0</span></h2>
       <p data-t="installText"></p>
       <div class="platform">
         <div class="view-switch" id="systems" role="group" data-label="platform">
@@ -120,14 +121,20 @@
           <button data-os="win" aria-pressed="false"><span data-icon="windows-logo"></span>Windows</button>
           <button data-os="linux" aria-pressed="false"><span data-icon="linux-logo"></span>Linux</button>
         </div>
-        <div class="instructions">
-          <div><h3 data-t="engineTitle"></h3><p id="dependency"></p></div>
-          <div class="code"><code id="command"></code><button id="copy" data-label="copy"><span data-icon="copy"></span></button></div>
-          <div><h3 id="package"></h3><p data-t="downloadText"></p></div>
-          <div class="build-links">
-            <a class="button button--primary button--lg" href="https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess"><span data-t="builds">View builds</span><span data-icon="arrow-up-right"></span></a>
-            <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#run-from-source"><span data-t="compile">Build from source</span><span data-icon="arrow-up-right"></span></a>
+        <div class="instructions" aria-live="polite">
+          <div>
+            <h3 id="package"></h3>
+            <p id="dependency"></p>
           </div>
+          <div class="build-links">
+            <a id="primary" class="button button--primary button--lg" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-icon="download-simple"></span><span data-package>Download</span></a>
+            <a id="alternate" class="inline-link" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-package>Other packages</span><span data-icon="download-simple"></span></a>
+          </div>
+        </div>
+        <div class="release-notes">
+          <a class="inline-link" id="release" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-t="notes">Release notes</span><span data-icon="arrow-up-right"></span></a>
+          <a class="inline-link" id="sums" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-t="checksums">SHA-256 checksums</span><span data-icon="download-simple"></span></a>
+          <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#run-from-source"><span data-t="compile">Build from source</span><span data-icon="arrow-up-right"></span></a>
         </div>
       </div>
       <p class="note" data-t="mediaNote"></p>
@@ -143,6 +150,6 @@
     <button id="close" class="button button--icon-only button--secondary" data-label="close"><span data-icon="x"></span></button>
     <img id="large" width="2240" height="1486" alt="">
   </dialog>
-  <noscript>Enable JavaScript for language selection and additional screenshots. <a href="https://github.com/ultimatevegance/jetfetch#run-from-source">Installation instructions</a></noscript>
+  <noscript><a href="https://github.com/ultimatevegance/jetfetch/releases/latest">Download the latest JetFetch release</a></noscript>
 </body>
 </html>

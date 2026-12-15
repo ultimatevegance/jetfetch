@@ -3,8 +3,7 @@ import arrow_down from "@phosphor-icons/core/regular/arrow-down.svg?raw";
 import arrow_up_right from "@phosphor-icons/core/regular/arrow-up-right.svg?raw";
 import caret_down from "@phosphor-icons/core/regular/caret-down.svg?raw";
 import chart_line_up from "@phosphor-icons/core/regular/chart-line-up.svg?raw";
-import check from "@phosphor-icons/core/regular/check.svg?raw";
-import copy from "@phosphor-icons/core/regular/copy.svg?raw";
+import history from "@phosphor-icons/core/regular/clock-counter-clockwise.svg?raw";
 import download_simple from "@phosphor-icons/core/regular/download-simple.svg?raw";
 import github_logo from "@phosphor-icons/core/regular/github-logo.svg?raw";
 import globe_simple from "@phosphor-icons/core/regular/globe-simple.svg?raw";
@@ -26,8 +25,7 @@ export default {
   "arrow-up-right": arrow_up_right,
   "caret-down": caret_down,
   "chart-line-up": chart_line_up,
-  "check": check,
-  "copy": copy,
+  "history": history,
   "download-simple": download_simple,
   "github-logo": github_logo,
   "globe-simple": globe_simple,

@@ -1,24 +1,34 @@
 <div align="center">
   <img src="assets/mark.svg" width="84" alt="">
   <h1>JetFetch</h1>
-  <p>Native downloads for macOS, Windows and Linux.</p>
-  <p><a href="https://ultimatevegance.github.io/jetfetch/">Product tour</a> · <a href="#run-from-source">Build</a> · <a href="#video">Video setup</a> · <a href="#chrome">Chrome extension</a></p>
+  <p>A free native download manager for macOS, Windows and Linux.</p>
+  <p><a href="#download">Download v1.0.0</a> · <a href="https://ultimatevegance.github.io/jetfetch/">Product tour</a> · <a href="#run-from-source">Build</a> · <a href="#video">Video setup</a> · <a href="#chrome">Chrome extension</a></p>
   <a href="https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml/badge.svg"></a>
 </div>
 
 [![Live transfers in the JetFetch desktop dashboard](site/public/screens/dashboard.webp)](https://ultimatevegance.github.io/jetfetch/#tour)
 
-JetFetch manages direct links, video and BitTorrent from one local queue. The native Rust interface uses [Zed GPUI](https://github.com/zed-industries/gpui), GPUI Kit controls and Lucide icons. Its design follows [HeroUI](https://heroui.com/). The [product site](https://ultimatevegance.github.io/jetfetch/) uses HeroUI styles directly.
+JetFetch manages direct links, video and BitTorrent in one local queue. Search your history, resume interrupted transfers and inspect live torrent pieces. No JetFetch account is required. The native Rust interface uses [Zed GPUI](https://github.com/zed-industries/gpui), GPUI Kit controls and Lucide icons. Its design follows [HeroUI](https://heroui.com/). The [product site](https://ultimatevegance.github.io/jetfetch/) uses HeroUI styles directly.
 
 The screenshots show a controlled test session. A new profile starts with an empty queue. English, Simplified Chinese and Traditional Chinese are available across the app, site and extension. Each follows the system or browser by default and falls back to English.
 
-## Try a development build
+## Download
 
-1. Install **aria2** for file downloads and BitTorrent. For [video](#video), install yt-dlp and FFmpeg as well.
-2. Sign into GitHub and open a successful [CI run](https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess). Under **Artifacts**, choose your platform. Extract the outer ZIP, then unpack the application inside if needed.
-3. Start JetFetch and press **⌘ N** or **Ctrl N** to add a download.
+[JetFetch v1.0.0](https://github.com/ultimatevegance/jetfetch/releases/tag/v1.0.0) includes **aria2, FFmpeg and ffprobe**. Choose one package for your computer. You can use file downloads and BitTorrent immediately.
 
-These are development artifacts with a 14-day retention period. macOS builds are ad hoc signed and have not been notarized. Windows executables are unsigned. The app uses external download engines. Build locally if you prefer.
+| Platform | Installer | Archive |
+| --- | --- | --- |
+| macOS 12+ · Apple silicon and Intel | [DMG](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-macOS-universal.dmg) | [Universal ZIP](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-macOS-universal.zip) |
+| Windows · x64 | [Setup](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-Windows-x64-Setup.exe) | [Portable ZIP](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-Windows-x64-Portable.zip) |
+| Linux · x86-64 | [DEB](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-Linux-amd64.deb) | [TAR.GZ](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-Linux-x86_64.tar.gz) |
+
+- **macOS** — Open the DMG and drag JetFetch to Applications. The app is ad hoc signed and has not been notarized by Apple.
+- **Windows** — Run the per-user installer or extract the entire archive and open `JetFetch.exe`. The Windows build is unsigned.
+- **Linux** — On Ubuntu 24.04, use `sudo apt install ./JetFetch-Linux-amd64.deb`. The archive also requires glibc 2.39 or newer, compatible desktop libraries, X11 or XWayland, and Vulkan. Keep the `engines` directory beside the executable.
+
+Compare the package digest with [SHA256SUMS.txt](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/SHA256SUMS.txt). Use `shasum -a 256 FILE` on macOS, `Get-FileHash FILE -Algorithm SHA256` in PowerShell or `sha256sum FILE` on Linux.
+
+Open **New download** with **⌘ N** or **Ctrl N**, paste links one per line, choose the destination and select **Download**. For video pages use [Video grabber](#video). See [Chrome](#chrome) for the companion extension.
 
 ## Transfers
 
@@ -28,9 +38,22 @@ These are development artifacts with a 14-day retention period. macOS builds are
 - Review live speed over 60 or 300 seconds, completed bytes over 7 or 30 days and the file type breakdown. Search by name or host. Reveal completed files in the OS file manager.
 - Choose light or dark mode. Set transparency to zero for a solid window. GPUI requests native blur on translucent windows. Actual blur depends on the platform and compositor.
 
+## Download history
+
+Open **History** with **⌘ Shift H** on macOS or **Ctrl H** on Windows and Linux. Search by filename or site and filter by result or local date. Choose **Today**, **7 days**, **30 days** or **All time**. Older libraries without a completion time display the date added.
+
+- Reveal a finished file in your file manager. Open its details to review the save location, copy the original link or set up another direct or video download.
+- Retry a failed task in place. Its status updates as the transfer progresses. Each row represents one job.
+- **Export CSV** exports the matching rows with filename, source host or BitTorrent, status, byte count and timestamps. It omits full URLs and local directories. Choose a new filename.
+- **Clear completed** asks for confirmation and removes only completed records matching the current filters. Files, ongoing jobs, failed jobs and dashboard statistics are preserved. Removing an unfinished task individually discards its partial files.
+
+Task records stay on your device until removed. The dashboard keeps daily totals for 30 days. See [Storage](#storage) for the location of the library.
+
+[![Local download history with date and result filters](site/public/screens/history.webp)](https://ultimatevegance.github.io/jetfetch/?view=history#tour)
+
 ## BitTorrent
 
-Open a local **.torrent** in the new download dialog to review sizes and choose files. JetFetch checks v1 piece metadata and relative paths before sending the job to [aria2](https://aria2.github.io/manual/en/html/aria2c.html). For v1 magnets, it resolves the metadata first, validates the info hash, then starts the payload. Magnets select the full torrent.
+Open a local **.torrent** in the new download dialog to review sizes and choose files. For a single web link ending in `.torrent`, choose **Review files** to inspect its contents. The regular download button saves the metadata file itself. JetFetch checks v1 piece metadata and relative paths before sending the job to [aria2](https://aria2.github.io/manual/en/html/aria2c.html). For v1 magnets, it resolves the metadata first, validates the info hash, then starts the payload. Magnets select the full torrent.
 
 | Input or feature | Behavior |
 | --- | --- |
@@ -49,29 +72,25 @@ Click the details button in a torrent row to see transfer speed, file progress, 
 
 ## Video
 
-Install current [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) and [FFmpeg](https://ffmpeg.org/download.html) with ffprobe. For JavaScript-heavy sites, install Deno and the yt-dlp default dependencies per the [yt-dlp runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). On macOS, Homebrew users can run `brew install yt-dlp ffmpeg deno`. Set `JETFETCH_YTDLP` to an absolute executable path for a custom installation.
+1. Open **Video grabber**. Select **Install video tools** if prompted. JetFetch downloads pinned [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com/) releases from their official GitHub repositories, verifies SHA-256 digests and installs missing tools in the current profile. When only Deno is missing, **Enable more sites** offers JavaScript support.
+2. Paste a public video page, media URL, HLS playlist or DASH manifest and choose **Analyze**. Choose the best stream, a resolution ceiling or MP3/M4A audio. Where available, select one subtitle language to embed in a single MP4.
+3. For a playlist, switch to **Playlist** before analyzing. Review up to 50 entries, select the ones you want and choose a format. Each selected video becomes a separate task.
+4. Choose a folder and select **Download**. JetFetch uses up to eight concurrent fragments. FFmpeg merges separate tracks and remuxes video to MP4. Progress is per stream and the output size can change after merging.
 
-Open **Video grabber**, paste a page URL, direct media URL, HLS playlist or DASH manifest, and choose **Analyze**. Pick the best stream, a resolution ceiling offered by the source or MP3/M4A audio. JetFetch uses up to eight concurrent fragments, merges separate tracks into MP4 with FFmpeg and stages output before publishing it. The progress meter follows the current stream. A remux can change the final size.
+A current system installation of yt-dlp also works. Set `JETFETCH_YTDLP` to an absolute executable path to override the managed copy. See the [runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) if an extractor needs JavaScript. Source builds need FFmpeg and ffprobe for video.
+
+[![Video format, audio and subtitle selection](site/public/screens/site-video.webp)](https://ultimatevegance.github.io/jetfetch/?view=video#tour)
 
 [yt-dlp's extractor list](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md) includes popular video, audio and social platforms. It also has generic embedded-media extraction. Extractor counts do not measure working websites. Individual pages can change, require login or restrict access by region. JetFetch does not import browser cookies, bypass DRM or record live streams. Use content you have permission to save.
 
 ## Chrome
 
-[Download JetFetch for Chrome](https://ultimatevegance.github.io/jetfetch/JetFetch-Chrome.zip) or use this checkout. The extension is a Manifest V3 companion loaded in developer mode.
+1. Install JetFetch at a stable location. Open **Settings → Connect Chrome** to register its native messaging host for your account.
+2. Download [JetFetch for Chrome](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-Chrome.zip) and extract it. This is a Manifest V3 extension distributed for manual installation.
+3. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the extracted **extension** folder. The ID should be `niahaeammkelemlpjaebbjiimpidhkno`.
+4. Send a link from its context menu, paste a batch or send the active page from the popup. **Find media on this tab** looks for video and audio elements, media metadata and recognizable HTTP(S) media resources. Choose an item and confirm in JetFetch. Play the media first if it loads dynamically.
 
-1. Keep JetFetch at a stable path. Extract the ZIP if using it, then open a terminal at the folder containing `scripts` and `extension`.
-2. Use Python 3.9+ to register the local Chrome native host for your account. Adjust the executable path to match your installation.
-
-   | Platform | Example |
-   | --- | --- |
-   | macOS | `python3 scripts/register_chrome.py --binary /Applications/JetFetch.app` |
-   | Windows | `py scripts/register_chrome.py --binary "C:\Apps\JetFetch.exe"` |
-   | Linux | `python3 scripts/register_chrome.py --binary ~/.local/bin/jetfetch` |
-
-3. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select **extension**. The unpacked ID should be `niahaeammkelemlpjaebbjiimpidhkno`.
-4. Send a link from its context menu, paste a batch or open the toolbar popup to send the active page. **Find media on this tab** looks for video and audio elements, media metadata and recognizable HTTP(S) media resources. Choose an item and confirm it in the desktop app. Play the media first if the source is loaded dynamically.
-
-The extension requests access to the active tab on a user gesture. It does not collect cookies or browse history. Browser pages, cross-origin embedded frames and blob-only sources may not expose a link. The host accepts only the matching extension origin and opens an editor before downloading. Re-register after moving JetFetch. To disconnect, remove the extension and run `python3 scripts/register_chrome.py --uninstall` or its Windows equivalent.
+The extension requests access to the active tab on a user gesture. It does not collect cookies or browse history. Browser pages, cross-origin embedded frames and blob-only sources may not expose a link. The host accepts only the matching extension origin and opens an editor before downloading. Choose **Connect Chrome** again after moving JetFetch. The ZIP also includes an alternative Python registration helper, `scripts/register_chrome.py --binary PATH`. To disconnect, remove the extension and run `python3 scripts/register_chrome.py --uninstall` or its Windows equivalent.
 
 ## Run from source
 
@@ -95,9 +114,17 @@ On macOS, run `bash scripts/package-macos.sh` after building. The result is `dis
 
 ## Storage
 
-A local JSON library stores URLs including query parameters, paths, feed subscriptions and settings. Treat the application data directory as private. Use `JETFETCH_HOME` to isolate a test profile. Only one app may open a profile. The app starts its own aria2 process with a random RPC secret on loopback.
+The local library includes complete source URLs, which can contain private query parameters, along with save paths, feeds and preferences. Keep this file private. When reporting a bug, remove credentials and private links from logs or screenshots.
 
-Removing completed history keeps files. Removing unfinished work discards partial files. Daily byte totals and counts stay for up to 30 days. Publication uses no-clobber hard links on the destination volume. Choose a file system that supports hard links.
+| Platform | Default library |
+| --- | --- |
+| macOS | `~/Library/Application Support/app.jetfetch.JetFetch/library.json` |
+| Windows | `%LOCALAPPDATA%\jetfetch\JetFetch\data\library.json` |
+| Linux | `$XDG_DATA_HOME/jetfetch/library.json`, normally `~/.local/share/jetfetch/library.json` |
+
+Set `JETFETCH_HOME` to an absolute path for an isolated profile. Only one instance may write a profile at a time. JetFetch writes and syncs a temporary file before replacing the library. It requeues interrupted downloads at startup. Paused downloads stay paused. Keep the hidden staging files alongside the destination until the download finishes.
+
+JetFetch starts a private aria2 process using authenticated loopback RPC. It stages output on the destination drive and chooses a new name on conflicts. On volumes without hard links, publishing a selection from a multi-file torrent may require extra free space for that selection.
 
 ## Verification
 
@@ -111,4 +138,12 @@ node scripts/test_extension.mjs
 cd site && npm ci && npm run build
 ```
 
-The loopback tests cover queueing, a 404, a restart with Range resume, payload comparisons, torrent metadata, file selection and a local HTTP web seed. The video test generates its own source and validates output tracks and duration with ffprobe. No public content is needed.
+The local integration suite covers queue restoration, 404s, HTTP Range resume, payload verification, a BitTorrent web seed, file selection and recovery from write failures. The video test requires yt-dlp and a full system FFmpeg with test sources and libx264 for fixture generation. It checks the generated output tracks and duration with ffprobe.
+
+The release tests include a 10,000-task history benchmark and a 32 MiB loopback comparison of one and eight connections. Run `cargo test --locked --release range_benchmark -- --ignored --nocapture` to see per-run measurements. This fixture intentionally limits throughput per connection. Actual results depend on the network, server and drive.
+
+## Building the packages
+
+[GitHub Actions](https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml) builds the native packages and Chrome ZIP. The [engine workflow](.github/workflows/engines.yml) builds separate executables from pinned upstream sources verified before unpacking. See [build-engines.sh](scripts/build-engines.sh) and [the engine notices](scripts/engines-notice.txt). The desktop binary uses the packaged tools when present.
+
+Each desktop package carries dependency notices. [Source archives and build scripts for the bundled engines](https://github.com/ultimatevegance/jetfetch/releases/download/v1.0.0/JetFetch-engine-sources.tar.gz) accompany the release. The upstream projects retain their own license terms.

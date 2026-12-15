@@ -63,7 +63,7 @@ url("/wing.webp") no-repeat right top/cover}
 linear-gradient(180deg,var(--canvas) 0%,transparent 28%,transparent 64%,var(--canvas) 99%),
 linear-gradient(90deg,var(--canvas) 10%,rgb(244 248 255/.96) 34%,rgb(244 248 255/.25) 75%,transparent),
 url("/wing.webp") no-repeat right top/cover}
-header,nav,.actions,.brand,.language,.cta,.gallery-tools,.view-switch,.view-switch button,summary,.inline-link,.code,.code button,.build-links,footer{display:flex;align-items:center}
+header,nav,.actions,.brand,.language,.cta,.gallery-tools,.view-switch,.view-switch button,summary,.inline-link,.build-links,footer{display:flex;align-items:center}
 header{height:78px;justify-content:space-between;gap:24px}
 .brand{font-weight:800;font-size:24px;line-height:1;letter-spacing:-1px;gap:10px}
 .brand:hover{color:inherit}
@@ -86,8 +86,8 @@ p{color:var(--weak);font-size:17px;line-height:1.7}
 .hero p{max-width:510px;line-height:1.55;font-weight:500;font-size:clamp(17px,1.4vw,21px);margin:26px 0 30px;text-wrap:pretty}
 .cta{gap:13px;flex-wrap:wrap}
 .button--lg{height:49px;padding-inline:23px;font-size:15px;font-weight:700}
-.button--primary{--button-fg:white;box-shadow:0 9px 32px rgb(0 102 239/.24)}
-.button--primary:hover{color:white;transform:translateY(-2px)}
+.button--primary{color:#fff;background:#0067dc;--button-fg:white;box-shadow:0 9px 32px rgb(0 102 239/.24)}
+.button--primary:hover{color:white;background:#005dcc;transform:translateY(-2px)}
 .button--outline:hover{color:var(--ink)}
 #tour{scroll-margin-top:25px;max-width:1100px}
 .gallery-tools{gap:8px;justify-content:space-between;margin-bottom:14px}
@@ -130,14 +130,14 @@ details .inline-link{margin-top:13px}
 .extension .inline-link{margin-top:20px}.chrome-download{display:flex;margin-top:26px}
 #install{margin-block:var(--spacer)}
 .platform{margin-top:34px;background:var(--sheet);border-radius:28px;padding:clamp(20px,4vw,50px);border:1px solid var(--line)}
-.instructions{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:34px 6%;margin-top:35px}
+.instructions{display:grid;grid-template-columns:1.1fr 1fr;align-items:center;gap:34px 6%;margin-top:35px}
 h3{font-size:20px;font-weight:750;letter-spacing:-.03em;overflow-wrap:anywhere}
 .instructions p{margin-top:10px;text-wrap:pretty;font-size:16px}
-.code{justify-content:space-between;padding:16px 18px;gap:20px;background:var(--ghost);border-radius:16px}
-code{color:var(--link);white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
-.code button{padding:7px;border-radius:8px}
-.code button:hover{background:var(--hover)}
-.build-links{gap:22px;flex-wrap:wrap;font-size:14px}
+[data-version]{font-weight:620;letter-spacing:-.015em;color:var(--link);font-size:.52em;vertical-align:middle;white-space:nowrap}
+.release-notes{display:flex;flex-wrap:wrap;gap:15px 28px;border-top:1px solid var(--line);margin-top:30px;padding-top:22px;font-size:14px}
+.release-notes a{color:var(--weak)}
+.release-notes a:hover{color:var(--link)}
+.build-links{justify-content:center;gap:22px;flex-wrap:wrap;font-size:14px}
 .note{font-size:14px}
 footer{gap:24px;border-top:1px solid var(--line);padding:34px 0;flex-wrap:wrap;font-size:14px}
 footer .brand{margin-right:auto;color:var(--ink);font-size:21px}
@@ -175,6 +175,8 @@ body:has(dialog[open]){overflow:hidden}
   .view-switch{gap:3px}
   .view-switch button{padding-inline:9px;height:36px;font-size:13px}
   .view-switch [data-icon]{display:none}
+  #views{width:100%;display:grid;grid-template-columns:repeat(3,1fr);overflow:visible}
+  #views button{justify-content:center;padding:0 4px;min-height:38px}
   .zoom{display:none}
   .screen{border-radius:11px}
   figcaption{font-size:14px;text-align:left;margin-top:16px}
@@ -189,7 +191,8 @@ body:has(dialog[open]){overflow:hidden}
   .view-switch#systems{width:100%;justify-content:space-around}
   #systems button{flex:1;justify-content:center;padding-inline:3px}
   .platform{border-radius:20px}
-  .build-links{gap:18px}
+  .build-links{gap:18px;justify-content:flex-start}
+  .release-notes{font-size:13px;gap:13px 20px}
   footer{gap:16px;font-size:13px}
   footer .brand{flex-basis:100%}
 }

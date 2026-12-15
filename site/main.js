@@ -3,6 +3,7 @@ import simplified from "./locales/zh-CN.json";
 import traditional from "./locales/zh-TW.json";
 import { detect } from "./locale.js";
 import icons from "./icons.js";
+import { platforms, release, version, asset } from "./releases.js";
 
 const $ = selector => document.querySelector(selector);
 const all = selector => document.querySelectorAll(selector);
@@ -11,21 +12,18 @@ const memory = {
   get(key) { try { return localStorage.getItem("jetfetch." + key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem("jetfetch." + key, value); } catch { /* Storage can be disabled. */ } }
 };
-const platforms = {
-  mac: ["JetFetch-macOS-universal", "brew install aria2"],
-  win: ["JetFetch-Windows-X64", "choco install aria2"],
-  linux: ["JetFetch-Linux-X64", "sudo apt install aria2 libvulkan1 libxkbcommon-x11-0 libfontconfig1"]
-};
 const shots = {
   dashboard: "dashboard",
   torrent: "bt-map",
   video: "site-video",
   queue: "queue",
-  feeds: "site-subs"
+  feeds: "site-subs",
+  history: "history"
 };
 const userAgent = navigator.userAgentData?.platform || navigator.platform || "";
 let platform = /Win/i.test(userAgent) ? "win" : /Linux/i.test(userAgent) ? "linux" : "mac";
-let screen = "dashboard";
+const requested = new URLSearchParams(location.search).get("view");
+let screen = Object.hasOwn(shots, requested) ? requested : "dashboard";
 let current = "en";
 let theme = memory.get("theme") === "light" ? "light" : "dark";
 const t = key => words[current][key] || en[key];
@@ -58,10 +56,15 @@ function updatePlatform() {
   for (const button of all("[data-os]")) {
     button.setAttribute("aria-pressed", String(button.dataset.os === platform));
   }
+  const pkg = platforms[platform];
+  $("#package").textContent = t(pkg.title);
   $("#dependency").textContent = t(platform);
-  const [name, command] = platforms[platform];
-  $("#package").textContent = name;
-  $("#command").textContent = command;
+  for (const kind of ["primary", "alternate"]) {
+    const [label, filename] = pkg[kind];
+    const link = $("#" + kind);
+    link.href = asset(filename);
+    link.querySelector("span[data-package]").textContent = t(label);
+  }
 }
 
 function changeAppearance() {
@@ -95,6 +98,9 @@ $("#theme").onclick = () => {
 };
 for (const button of all("[data-screen]")) button.onclick = () => {
   screen = button.dataset.screen;
+  const url = new URL(location.href);
+  url.searchParams.set("view", screen);
+  window.history.replaceState(null, "", url);
   updateScreen();
   button.scrollIntoView({block: "nearest", inline: "nearest"});
 };
@@ -111,22 +117,9 @@ $("#expand").onclick = $("#screen").onclick = () => {
 };
 $("#close").onclick = () => modal.close();
 modal.onclick = event => { if (event.target === modal) modal.close(); };
-$("#copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($("#command").textContent);
-    icon($("#copy span"), "check");
-    $("#copy").setAttribute("aria-label", t("copied"));
-    setTimeout(() => {
-      icon($("#copy span"), "copy");
-      $("#copy").setAttribute("aria-label", t("copy"));
-    }, 1800);
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents($("#command"));
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-};
+$("#release").href = release;
+$("#sums").href = asset("SHA256SUMS.txt");
+$(".chrome-download").href = asset("JetFetch-Chrome.zip");
+for (const node of all("[data-version]")) node.textContent = "v" + version;
 translate();
 changeAppearance();
