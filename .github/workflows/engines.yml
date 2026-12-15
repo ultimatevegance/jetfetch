@@ -1,0 +1,68 @@
+name: Standalone engines
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engines:
+    name: Engines (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-15-intel
+          - platform: linux
+            os: ubuntu-24.04
+          - platform: windows
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore pinned engines
+        id: binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/engines
+            target/sources
+          key: jetfetch-engines-${{ matrix.os }}-${{ matrix.platform }}-${{ hashFiles('scripts/build-engines.sh', 'scripts/engines-notice.txt') }}
+      - name: Install build tools
+        if: runner.os == 'Linux' && steps.binaries.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config nasm libgnutls28-dev libexpat1-dev nettle-dev libgmp-dev zlib1g-dev
+          if [[ ${{ matrix.platform }} == windows ]]; then
+            sudo apt-get install -y g++-mingw-w64-x86-64-posix
+          fi
+      - name: Compile verified upstream source archives
+        if: steps.binaries.outputs.cache-hit != 'true'
+        run: bash scripts/build-engines.sh ${{ matrix.platform }}
+      - name: Package executables and corresponding source
+        run: |
+          tar czf engines-${{ matrix.platform }}.tar.gz -C target engines
+          if [[ ${{ matrix.platform }} == windows ]]; then
+            mkdir -p target/sources/scripts
+            cp scripts/build-engines.sh scripts/engines-notice.txt .github/workflows/engines.yml target/sources/scripts/
+            tar czf JetFetch-engine-sources.tar.gz -C target sources
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engines-${{ matrix.platform }}
+          path: engines-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.platform == 'windows'
+        with:
+          name: JetFetch-engine-sources
+          path: JetFetch-engine-sources.tar.gz
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,19 @@
+JetFetch calls the following unmodified, independent command-line programs.
+
+aria2 1.37.0, Tatsuhiro Tsujikawa and contributors, GPL v2 or later
+https://aria2.github.io/
+
+FFmpeg and ffprobe 9.1, FFmpeg developers, LGPL v2.1 or later
+https://ffmpeg.org/
+FFmpeg uses the LAME 4.1 MP3 encoder, LGPL v2 or later
+https://lame.sourceforge.io/
+
+The Windows tools also use Expat and zlib.
+See the accompanying files for copyright notices and licenses.
+
+Corresponding source archives and build scripts are available with each release.
+https://github.com/ultimatevegance/jetfetch/releases
+Run scripts/build-engines.sh with the JETFETCH_ARCHIVES directory pointing to
+the extracted archives. The build uses unmodified upstream source files.
+You can replace these tools or rebuild them locally. Distribution is without
+warranty. These notices do not change the upstream license terms.
