@@ -1,11 +1,60 @@
 use super::*;
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
+
+struct Selection {
+    matches: Rc<Vec<usize>>,
+    since: u64,
+    status: Option<Status>,
+    rows: Vec<(usize, Uuid)>,
+    completed: Vec<Uuid>,
+    bytes: u64,
+}
 
 #[derive(Default)]
 pub(super) struct History {
     days: u8,
     status: Option<Status>,
     pub clear: HashSet<Uuid>,
+    selection: RefCell<Option<Rc<Selection>>>,
+}
+
+impl History {
+    // A running download changes neither the order nor the totals of past
+    // downloads. Invalidate when the queue, query or local date changes.
+    fn select(&self, tasks: &[Download], matches: Rc<Vec<usize>>) -> Rc<Selection> {
+        let since = crate::history::since(self.days);
+        if let Some(last) = &*self.selection.borrow()
+            && last.status == self.status
+            && last.since == since
+            && Rc::ptr_eq(&last.matches, &matches)
+        {
+            return last.clone();
+        }
+        let mut rows = Vec::new();
+        let mut completed = Vec::new();
+        let mut bytes = 0u64;
+        for &i in matches.iter() {
+            let task = &tasks[i];
+            if task.history_time() < since || self.status.is_some_and(|s| s != task.status) {
+                continue;
+            }
+            rows.push((i, task.id));
+            if task.status == Status::Complete {
+                completed.push(task.id);
+                bytes = bytes.saturating_add(task.total);
+            }
+        }
+        let selection = Rc::new(Selection {
+            matches,
+            since,
+            status: self.status,
+            rows,
+            completed,
+            bytes,
+        });
+        *self.selection.borrow_mut() = Some(selection.clone());
+        selection
+    }
 }
 
 impl Downloader {
@@ -65,25 +114,10 @@ impl Downloader {
         let tasks = &self.library.tasks;
         let query = self.search.read(cx).value().trim().to_lowercase();
         let scope = &self.history;
-        let since = crate::history::since(scope.days);
-        let results = self
+        let matches = self
             .index
             .visible(tasks, Filter::History, Sort::Recent, query.clone());
-        let indices = std::rc::Rc::new(
-            results
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    let d = &tasks[i];
-                    d.history_time() >= since
-                        && scope.status.is_none_or(|status| status == d.status)
-                })
-                .collect::<Vec<_>>(),
-        );
-        let completed = indices
-            .iter()
-            .filter(|&&i| tasks[i].status == Status::Complete)
-            .fold(0u64, |total, &i| total.saturating_add(tasks[i].total));
+        let selection = scope.select(tasks, matches);
         let period = segments(p).children(
             [
                 (0, "history_all"),
@@ -122,7 +156,7 @@ impl Downloader {
             .min_h_0()
             .gap_4()
             .child(row().gap_2().justify_between().child(period).child(outcome));
-        if indices.is_empty() {
+        if selection.rows.is_empty() {
             let no_record = scope.days == 0 && scope.status.is_none() && query.is_empty();
             return base.child(
                 col()
@@ -165,10 +199,10 @@ impl Downloader {
                     }),
             );
         }
-        let export_rows = indices.clone();
-        let clear_rows = indices.clone();
+        let export_rows = selection.clone();
+        let clear_rows = selection.clone();
         let view = cx.entity();
-        let can_clear = indices.iter().any(|&i| tasks[i].status == Status::Complete);
+        let can_clear = !selection.completed.is_empty();
         let toolbar = row()
             .px_4()
             .h(px(53.))
@@ -181,8 +215,8 @@ impl Downloader {
                     format!(
                         "{}  {}  ·  {}",
                         t("history_total"),
-                        indices.len(),
-                        bytes(completed)
+                        selection.rows.len(),
+                        bytes(selection.bytes)
                     ),
                     13.,
                     p.dim,
@@ -200,11 +234,7 @@ impl Downloader {
                     .child(icon(Icon::FileDown, 16., p.blue))
                     .child(text(t("history_export"), 13., p.blue))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        let ids = export_rows
-                            .iter()
-                            .filter_map(|&i| app.library.tasks.get(i))
-                            .map(|d| d.id)
-                            .collect();
+                        let ids = export_rows.rows.iter().map(|&(_, id)| id).collect();
                         app.export_history(ids, cx);
                     })),
             )
@@ -219,12 +249,7 @@ impl Downloader {
                         .child(icon(Icon::Trash, 15., p.dim))
                         .child(text(t("history_clear"), 13., p.dim))
                         .on_click(cx.listener(move |app, _, window, cx| {
-                            app.history.clear = clear_rows
-                                .iter()
-                                .filter_map(|&i| app.library.tasks.get(i))
-                                .filter(|d| d.status == Status::Complete)
-                                .map(|d| d.id)
-                                .collect();
+                            app.history.clear = clear_rows.completed.iter().copied().collect();
                             if !app.history.clear.is_empty() {
                                 app.show(Panel::ClearHistory, window, cx);
                             }
@@ -233,10 +258,13 @@ impl Downloader {
             });
         base.child(
             card(p).flex_1().min_h_0().child(toolbar).child(
-                uniform_list("history-rows", indices.len(), move |range, _, cx| {
+                uniform_list("history-rows", selection.rows.len(), move |range, _, cx| {
                     view.update(cx, |app, cx| {
                         range
-                            .filter_map(|row| app.library.tasks.get(indices[row]))
+                            .filter_map(|row| {
+                                let (i, id) = selection.rows[row];
+                                app.library.tasks.get(i).filter(|task| task.id == id)
+                            })
                             .map(|task| app.task_row(task, p, compact, cx))
                             .collect()
                     })

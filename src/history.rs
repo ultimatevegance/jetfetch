@@ -87,6 +87,6 @@ pub fn export(tasks: &[Download], ids: &[Uuid], path: &Path) -> Result<()> {
     out.flush()?;
     drop(out);
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(path)?;
+    crate::publication::commit_temp(temp, path)?;
     Ok(())
 }

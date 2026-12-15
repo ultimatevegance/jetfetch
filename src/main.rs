@@ -6,6 +6,7 @@ mod feeds;
 mod history;
 mod i18n;
 mod model;
+mod publication;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -38,12 +39,22 @@ fn main() -> anyhow::Result<()> {
     if !bridge::startup(&root)? {
         return Ok(());
     }
-    let (store, library) = Store::open(&root)?;
+    let profile = Store::open(&root);
     let app = gpui_kit::application().with_assets(Assets);
     #[cfg(target_os = "macos")]
     app.on_open_urls(bridge::opened);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let (store, library) = match profile {
+            Ok(library) => library,
+            Err(error) => return ui::startup::problem(root, error, cx),
+        };
         library.settings.language.activate();
         ui::bind_keys(cx);
         ui::theme::apply(&library.settings, cx);
@@ -56,12 +67,6 @@ fn main() -> anyhow::Result<()> {
                 let _ = worker.join();
             }
             async {}
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
         })
         .detach();
 

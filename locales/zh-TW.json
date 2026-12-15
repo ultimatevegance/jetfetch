@@ -36,7 +36,7 @@
   "part_missing": "找不到下載的暫存檔",
   "part_type": "暫存檔類型異常",
   "length_error": "下載長度不相符",
-  "link_error": "無法儲存，請確認磁碟支援硬連結",
+  "link_error": "無法儲存檔案，請檢查磁碟和資料夾權限。",
   "bad_name": "檔名不可空白、以點開頭或超過 230 位元組",
   "name_chars": "檔名包含無效字元",
   "many_names": "同名檔案過多，請更改檔名",
@@ -287,5 +287,9 @@
   "history_created": "新增於",
   "history_finished": "結束於",
   "history_result": "所有結果",
-  "history_restore": "重新下載"
+  "history_restore": "重新下載",
+  "profile_read": "無法開啟下載紀錄",
+  "profile_hint": "下載紀錄檔已原樣保留。請檢查資料夾權限，或還原有效的 library.json 檔案，再重新開啟 JetFetch。",
+  "profile_locate": "顯示資料夾",
+  "compact_all": "全部"
 }

@@ -302,8 +302,20 @@ impl Torrent {
 
     pub fn publish(task: &mut Download, reserved: &mut HashSet<String>) -> Result<()> {
         let meta = Self::checked(task)?;
-        let selected = &task.peer.as_ref().unwrap().selected;
+        let selected: HashSet<_> = task
+            .peer
+            .as_ref()
+            .unwrap()
+            .selected
+            .iter()
+            .copied()
+            .collect();
         let root = task.part().join("payload");
+        ensure!(
+            !root.is_symlink() && !task.part().is_symlink(),
+            t("unsafe_path")
+        );
+        let base = root.canonicalize()?;
         let payload = root.join(&meta.name);
         let mut sources = Vec::new();
         for (i, file) in meta.files.iter().enumerate() {
@@ -320,10 +332,7 @@ impl Torrent {
                 attr.is_file() && attr.len() == file.length,
                 t("length_error")
             );
-            ensure!(
-                path.canonicalize()?.starts_with(root.canonicalize()?),
-                t("unsafe_path")
-            );
+            ensure!(path.canonicalize()?.starts_with(&base), t("unsafe_path"));
             sources.push((path, &file.path, file.length));
         }
         ensure!(!sources.is_empty(), t("bt_select"));
@@ -333,14 +342,17 @@ impl Torrent {
         }
         let dest = task.path();
         if meta.multi {
-            fs::create_dir(&dest)?;
-            for (source, path, _) in &sources {
-                let target = dest.join(path);
+            // Prepare the exact selection off-screen. A late conflict cannot
+            // leave a partially populated folder in the user's library.
+            let staged = tempfile::tempdir_in(task.part())?;
+            for (source, path, length) in &sources {
+                let target = staged.path().join(path);
                 fs::create_dir_all(target.parent().unwrap())?;
-                fs::hard_link(source, target)?;
+                crate::publication::stage_member(source, &target, *length)?;
             }
+            crate::publication::move_new(staged.path(), &dest)?;
         } else {
-            fs::hard_link(&payload, dest)?;
+            crate::publication::file(&payload, &dest)?;
         }
         task.complete(sources.iter().map(|v| v.2).sum());
         Ok(())

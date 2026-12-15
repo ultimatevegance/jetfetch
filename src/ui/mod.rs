@@ -2,6 +2,7 @@ mod dashboard;
 mod dialogs;
 mod history;
 mod media;
+pub mod startup;
 mod subscriptions;
 mod swarm;
 pub mod theme;
@@ -144,6 +145,7 @@ pub struct Downloader {
     add_paused: bool,
     mirrors: bool,
     torrent: Option<std::sync::Arc<crate::torrent::Torrent>>,
+    torrent_request: Option<Uuid>,
     submitting: bool,
     error: Option<String>,
     toast: Option<String>,
@@ -287,6 +289,7 @@ impl Downloader {
             add_paused: false,
             mirrors: false,
             torrent: None,
+            torrent_request: None,
             submitting: false,
             error: None,
             toast: None,
@@ -371,7 +374,11 @@ impl Downloader {
     }
 
     fn speed(&self) -> u64 {
-        self.library.tasks.iter().map(|t| t.speed).sum()
+        self.index
+            .active
+            .iter()
+            .map(|&index| self.library.tasks[index].speed)
+            .sum()
     }
 
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -428,6 +435,7 @@ impl Downloader {
             return;
         }
         self.panel = Some(panel);
+        self.torrent_request = None;
         self.error = None;
         self.toast = None;
         self.modal_focus.focus(window, cx);
@@ -464,6 +472,7 @@ impl Downloader {
             self.appearance(&self.library.settings, window, cx);
         }
         self.panel = None;
+        self.torrent_request = None;
         self.error = None;
         self.focus.focus(window, cx);
         cx.notify();
@@ -500,7 +509,7 @@ impl Downloader {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting {
+        if self.submitting || self.torrent_request.is_some() {
             return;
         }
         self.error = None;
@@ -572,13 +581,33 @@ impl Downloader {
     }
 
     fn load_torrent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let task = cx
-            .background_executor()
-            .spawn(async move { crate::torrent::Torrent::read(&path) });
+        self.review_torrent(move || crate::torrent::Torrent::read(&path), window, cx)
+    }
+
+    fn review_torrent(
+        &mut self,
+        read: impl FnOnce() -> anyhow::Result<crate::torrent::Torrent> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Some(Panel::New) || self.submitting {
+            return;
+        }
+        let request = Uuid::new_v4();
+        let source = self.links.read(cx).value();
+        self.torrent_request = Some(request);
+        self.error = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { read() });
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, move |app, w, cx| {
-                if app.panel != Some(Panel::New) {
+                if app.panel != Some(Panel::New) || app.torrent_request != Some(request) {
+                    return;
+                }
+                app.torrent_request = None;
+                cx.notify();
+                if app.links.read(cx).value() != source {
                     return;
                 }
                 match result {

@@ -49,7 +49,9 @@ impl Downloader {
         match panel {
             Panel::New => {
                 body = body.child(self.new_form(p, cx));
-                confirm = Some(if self.add_paused {
+                confirm = Some(if self.torrent_request.is_some() {
+                    t("loading")
+                } else if self.add_paused {
                     t("enqueue")
                 } else {
                     t("start")
@@ -205,7 +207,9 @@ impl Downloader {
                         pill("confirm", action, p, true)
                     }
                     .child(action)
-                    .when(self.submitting, |s| s.opacity(0.5))
+                    .when(self.submitting || self.torrent_request.is_some(), |s| {
+                        s.opacity(0.5)
+                    })
                     .on_click(cx.listener(|app, _, w, cx| app.confirm(w, cx))),
                 );
         }
@@ -269,6 +273,7 @@ impl Downloader {
                 .get(..7)
                 .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
         });
+        let web = crate::feeds::torrent_url(&self.links.read(cx).value());
         let source = if let Some(meta) = &self.torrent {
             self.torrent_form(meta, p, cx)
         } else {
@@ -281,6 +286,23 @@ impl Downloader {
                             row()
                                 .child(label(t("links"), p))
                                 .child(spacer())
+                                .when_some(web, |s, url| {
+                                    s.child(
+                                        clickable("preview-torrent", t("review_torrent"))
+                                            .mr_4()
+                                            .gap_1()
+                                            .child(icon(Icon::FileStack, 14., p.blue))
+                                            .child(text(t("review_torrent"), 13., p.blue))
+                                            .on_click(cx.listener(move |app, _, w, cx| {
+                                                let url = url.clone();
+                                                app.review_torrent(
+                                                    move || crate::feeds::torrent(url.as_str()),
+                                                    w,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
                                 .child(
                                     clickable("torrent", t("bt_open"))
                                         .mr_4()

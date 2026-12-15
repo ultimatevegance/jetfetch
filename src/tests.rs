@@ -800,3 +800,23 @@ fn clearing_history_preserves_files_and_unselected_rows() {
     assert_eq!(reopened.daily.values().next().unwrap().total(), 7);
     assert_eq!(fs::read(file).unwrap(), b"fixture");
 }
+
+#[test]
+fn long_collision_names_remain_valid_after_restart() {
+    let dir = tempdir().unwrap();
+    let (store, mut lib) = Store::open(dir.path()).unwrap();
+    let name = format!("{}x.mp4", "文".repeat(75));
+    for i in 0..12 {
+        let mut add = batch(dir.path(), &format!("https://public.example/{i}"));
+        add.name = name.clone();
+        add.paused = true;
+        let task = lib.prepare(add).unwrap().pop().unwrap();
+        assert!(task.name.len() <= 230 && task.name.ends_with(".mp4"));
+        lib.tasks.push(task);
+    }
+    store.save(&lib).unwrap();
+    drop(store);
+    let (_, after) = Store::open(dir.path()).unwrap();
+    assert_eq!(after.tasks.len(), 12);
+    assert!(after.tasks[11].name.ends_with(" (11).mp4"));
+}

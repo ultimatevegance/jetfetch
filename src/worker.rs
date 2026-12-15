@@ -47,6 +47,8 @@ pub struct Worker {
     engine: Option<Engine>,
     events: Sender<Event>,
     last_save: Instant,
+    needs_flush: bool,
+    pending_cleanup: Vec<crate::model::Download>,
     inspect: Option<Uuid>,
     videos: HashMap<Uuid, crate::video::Job>,
 }
@@ -65,6 +67,8 @@ impl Worker {
                 engine: None,
                 events,
                 last_save: Instant::now(),
+                needs_flush: false,
+                pending_cleanup: Vec::new(),
                 inspect: None,
                 videos: HashMap::new(),
             };
@@ -103,6 +107,11 @@ impl Worker {
                             worker.disconnect(t("engine_exit").into());
                         } else if busy && (worker.engine.is_some() || !worker.videos.is_empty()) {
                             worker.refresh(false);
+                        } else if worker.needs_flush
+                            && worker.last_save.elapsed() >= Duration::from_secs(5)
+                        {
+                            // Retry transient disk errors even after the last job finishes.
+                            let _ = worker.save();
                         }
                     }
                 }
@@ -218,12 +227,22 @@ impl Worker {
                         .context(t("disconnected"))?
                         .remove(gid)?;
                 }
-                if task.status != Status::Complete
-                    && let Err(e) = task.clean_partial()
+                let mut removed = self.library.tasks.remove(index);
+                if let Err(error) = self.save() {
+                    // Preserve resumable data if the removal cannot be committed.
+                    removed.gid = None;
+                    if removed.status == Status::Active {
+                        removed.status = Status::Paused;
+                        removed.speed = 0;
+                    }
+                    self.library.tasks.insert(index, removed);
+                    return Err(error);
+                }
+                if removed.status != Status::Complete
+                    && let Err(e) = removed.clean_partial()
                 {
                     self.emit(Event::Error(format!("{} · {e}", t("cleanup"))));
                 }
-                self.library.tasks.remove(index);
             }
             Command::Prioritize(id) => {
                 if let Some(pos) = self
@@ -260,8 +279,13 @@ impl Worker {
     }
 
     fn save(&mut self) -> Result<()> {
-        self.store.save(&self.library).context(t("save_error"))?;
         self.last_save = Instant::now();
+        self.needs_flush = true;
+        self.store.save(&self.library).context(t("save_error"))?;
+        self.needs_flush = false;
+        for part in self.pending_cleanup.drain(..) {
+            let _ = part.clean_partial();
+        }
         Ok(())
     }
 
@@ -444,16 +468,12 @@ impl Worker {
         }
         if !published.is_empty() {
             self.library.trim_statistics();
+            self.pending_cleanup.extend(published);
         }
-        if dirty || self.last_save.elapsed() > Duration::from_secs(5) {
-            match self.save() {
-                Ok(()) => {
-                    for part in published {
-                        let _ = part.clean_partial();
-                    }
-                }
-                Err(e) => self.emit(Event::Error(format!("{e:#}"))),
-            }
+        if (dirty || self.last_save.elapsed() > Duration::from_secs(5))
+            && let Err(e) = self.save()
+        {
+            self.emit(Event::Error(format!("{e:#}")));
         }
         if dirty {
             self.emit(Event::Snapshot(self.library.clone()));
@@ -471,4 +491,47 @@ impl Worker {
             }
         }
     }
+}
+
+#[test]
+fn failed_commit_keeps_resumable_files_and_retries_cleanup() {
+    use crate::model::Download;
+    use std::fs;
+    let profile = tempfile::tempdir().unwrap();
+    let (store, mut library) = Store::open(profile.path()).unwrap();
+    let id = Uuid::new_v4();
+    let task: Download = serde_json::from_value(serde_json::json!({
+        "id":id,"url":"https://example.org/file.bin","directory":profile.path(),
+        "status":"Paused","done":3,"total":8,"name":"file.bin","created":0
+    }))
+    .unwrap();
+    let part = task.part();
+    fs::write(&part, b"abc").unwrap();
+    library.tasks.push(task);
+    let mut worker = Worker {
+        store,
+        library,
+        engine: None,
+        events: async_channel::unbounded().0,
+        last_save: Instant::now(),
+        needs_flush: false,
+        pending_cleanup: Vec::new(),
+        inspect: None,
+        videos: HashMap::new(),
+    };
+    // A directory occupying the destination forces persist() to fail even as root.
+    let blocked = profile.path().join("library.json");
+    fs::create_dir(&blocked).unwrap();
+    assert!(worker.apply(Command::Remove(id)).is_err());
+    assert_eq!(worker.library.tasks[0].id, id);
+    assert_eq!(fs::read(&part).unwrap(), b"abc");
+    worker.library.tasks[0].complete(3);
+    worker.pending_cleanup.push(worker.library.tasks[0].clone());
+    assert!(worker.save().is_err() && worker.needs_flush && part.exists());
+    fs::remove_dir(&blocked).unwrap();
+    worker.save().unwrap();
+    assert!(!worker.needs_flush && !part.exists());
+    drop(worker);
+    let (_, library) = Store::open(profile.path()).unwrap();
+    assert_eq!(library.tasks[0].status, Status::Complete);
 }

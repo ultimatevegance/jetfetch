@@ -76,6 +76,28 @@ pub fn fetch(link: &str) -> Result<Vec<Entry>> {
     parse(xml, &base)
 }
 
+// Preview is opt-in. A regular download still saves just the metadata.
+pub fn torrent_url(raw: &str) -> Option<Url> {
+    let link = raw.trim();
+    if link.len() > 16_384 || !link.to_ascii_lowercase().contains(".torrent") {
+        return None;
+    }
+    let url = web_url(link).ok()?;
+    url.path()
+        .to_ascii_lowercase()
+        .ends_with(".torrent")
+        .then_some(url)
+}
+
+#[test]
+fn torrent_preview_recognizes_only_single_metadata_links() {
+    assert!(torrent_url(" https://example.org/sample.TORRENT?key=1234 ").is_some());
+    assert!(torrent_url("https://a.com/x.torrent\nhttps://b.com/y.torrent").is_none());
+    assert!(torrent_url("https://example.org/page?name=x.torrent").is_none());
+    assert!(torrent_url("file:///opt/x.torrent").is_none());
+    assert!(torrent_url("https://user:pass@x.test/b.torrent").is_none());
+}
+
 pub fn torrent(link: &str) -> Result<Torrent> {
     let url = web_url(link)?;
     Torrent::parse(request(&url, 4 * 1024 * 1024)?).context(t("bad_torrent"))

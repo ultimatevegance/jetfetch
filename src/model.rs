@@ -243,8 +243,7 @@ impl Download {
         self.gid = None;
     }
 
-    // Link first: another process creating the destination while we download
-    // must never cause an overwrite. Both paths live on the same volume.
+    // A concurrent writer must never cause an overwrite.
     pub fn publish(&mut self, reserved: &mut HashSet<String>) -> Result<()> {
         if self.peer.is_some() {
             return Torrent::publish(self, reserved);
@@ -266,7 +265,7 @@ impl Download {
             t("length_error")
         );
         loop {
-            match fs::hard_link(&part, self.path()) {
+            match crate::publication::file(&part, &self.path()) {
                 Ok(()) => break,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     self.name = available_name(&self.directory, &self.name, reserved)?;
@@ -340,12 +339,19 @@ pub(crate) fn available_name(
     name: &str,
     reserved: &mut HashSet<String>,
 ) -> Result<String> {
-    let (stem, suffix) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
+    safe_name(name)?;
+    let (stem, suffix) = name
+        .rfind('.')
+        .filter(|&i| name.len() - i <= 64)
+        .map_or((name, ""), |i| name.split_at(i));
     for n in 0..10000 {
         let candidate = if n == 0 {
             name.into()
         } else {
-            format!("{stem} ({n}){suffix}")
+            // Generated names must still pass the same check after a restart.
+            let tail = format!(" ({n}){suffix}");
+            let end = stem.floor_char_boundary(230 - tail.len());
+            format!("{}{tail}", &stem[..end])
         };
         let path = directory.join(&candidate);
         let key = path.to_string_lossy().to_lowercase();

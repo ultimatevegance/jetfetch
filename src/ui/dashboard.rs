@@ -48,12 +48,7 @@ impl Downloader {
         let history = self.library.history(self.days);
         let total: u64 = history.iter().map(|(_, d)| d.total()).sum();
         let today = history.last().map_or(0, |(_, d)| d.total());
-        let count = self
-            .library
-            .tasks
-            .iter()
-            .filter(|item| item.status == Status::Active)
-            .count();
+        let count = self.index.active.len();
         let gap = px(if compact { 12. } else { 16. });
         let mut categories = [0_u64; 7];
         for (_, day) in &history {

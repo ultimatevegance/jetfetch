@@ -12,6 +12,7 @@ struct Visible {
 }
 
 pub(super) struct TransferIndex {
+    pub(super) active: Vec<usize>,
     totals: [usize; 7],
     counts: [usize; 5],
     fields: OnceCell<Vec<(String, String)>>,
@@ -21,11 +22,16 @@ impl TransferIndex {
     pub fn new(tasks: &[Download]) -> Self {
         let mut totals = [0; 7];
         let mut counts = [0; 5];
-        for item in tasks {
+        let mut active = Vec::new();
+        for (i, item) in tasks.iter().enumerate() {
+            if item.status == Status::Active {
+                active.push(i);
+            }
             counts[item.status as usize] += 1;
             totals[Category::of(&item.name) as usize] += 1;
         }
         Self {
+            active,
             totals,
             counts,
             fields: OnceCell::new(),
@@ -104,6 +110,11 @@ impl Downloader {
         let item = |index: usize, filter: Filter, glyph: Icon, color: Rgba, n: usize| {
             let selected = filter == self.filter && self.inspected.is_none();
             let fg = if selected { p.blue } else { p.dim };
+            let label = if compact && filter == Filter::All {
+                t("compact_all")
+            } else {
+                filter.label()
+            };
             clickable(("nav", index), filter.label())
                 .w_full()
                 .justify_start()
@@ -115,7 +126,7 @@ impl Downloader {
                 .when(!selected, |s| s.hover(move |s| s.bg(p.hover)))
                 .child(icon(glyph, 17., if selected { p.blue } else { color }))
                 .child(
-                    text(filter.label(), 13.5, fg)
+                    text(label, 13.5, fg)
                         .min_w_0()
                         .truncate()
                         .font_weight(if selected {

@@ -36,7 +36,7 @@
   "part_missing": "找不到下载的临时文件",
   "part_type": "临时文件类型异常",
   "length_error": "下载长度不匹配",
-  "link_error": "无法保存文件，请确认磁盘支持硬链接",
+  "link_error": "无法保存文件，请检查磁盘和文件夹权限。",
   "bad_name": "文件名不能为空、以点开头或超过 230 字节",
   "name_chars": "文件名含有无效字符",
   "many_names": "同名文件过多，请更改文件名",
@@ -287,5 +287,9 @@
   "history_created": "添加于",
   "history_finished": "结束于",
   "history_result": "全部结果",
-  "history_restore": "重新下载"
+  "history_restore": "重新下载",
+  "profile_read": "无法打开下载记录",
+  "profile_hint": "下载记录文件已原样保留。请检查数据文件夹权限，或恢复有效的 library.json 文件，然后重新打开 JetFetch。",
+  "profile_locate": "显示数据文件夹",
+  "compact_all": "全部"
 }

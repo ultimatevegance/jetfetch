@@ -36,7 +36,7 @@
   "part_missing": "Partial file missing",
   "part_type": "Invalid partial file",
   "length_error": "Downloaded size does not match",
-  "link_error": "Could not save file. Choose a drive that supports hard links.",
+  "link_error": "Could not save the file. Check the drive and folder permissions.",
   "bad_name": "Use a visible filename of 1–230 bytes",
   "name_chars": "Invalid characters in filename",
   "many_names": "Too many duplicates. Choose another name.",
@@ -287,5 +287,9 @@
   "history_created": "Added",
   "history_finished": "Finished",
   "history_result": "All results",
-  "history_restore": "Download again"
+  "history_restore": "Download again",
+  "profile_read": "Can't open the download library",
+  "profile_hint": "Your library has been left untouched. Check access to the data folder or restore a valid copy of library.json, then reopen JetFetch.",
+  "profile_locate": "Show data folder",
+  "compact_all": "All"
 }

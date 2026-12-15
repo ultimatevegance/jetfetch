@@ -222,7 +222,7 @@ fn enqueue(root: &Path, request: &Import) -> Result<bool> {
         "Import too large"
     );
     file.as_file().sync_all()?;
-    file.persist_noclobber(inbox.join(format!("{}.json", Uuid::new_v4())))?;
+    crate::publication::commit_temp(file, &inbox.join(format!("{}.json", Uuid::new_v4())))?;
     let lock = fs::File::options()
         .write(true)
         .create(true)
