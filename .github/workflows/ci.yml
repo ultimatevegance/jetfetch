@@ -64,6 +64,15 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Resolve GPUI shader headers from the locked dependency
+        if: runner.os == 'macOS'
+        run: |
+          # GPUI 0.3 looks for a sibling gpui directory before starting a
+          # second, unlocked cargo metadata inside its Apple build script.
+          cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ { print $2 }')"
+          gpui=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -type d -name gpui-0.3.0 -print -quit)
+          test -f "$gpui/src/gpui.rs"
+          test -e "$(dirname "$gpui")/gpui" || ln -s gpui-0.3.0 "$(dirname "$gpui")/gpui"
       - name: Lint all targets
         run: cargo clippy --locked --release --all-targets -- -D warnings
       - name: Test including local aria2 integration
