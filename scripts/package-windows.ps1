@@ -22,5 +22,9 @@ if ($process.ExitCode -ne 0) { throw "Smoke install failed" }
 foreach ($name in @('JetFetch.exe','engines/aria2c.exe','engines/ffmpeg.exe','engines/ffprobe.exe')) {
     if ((Get-FileHash "$installed/$name").Hash -ne (Get-FileHash "$env:JETFETCH_STAGE/$name").Hash) { throw $name }
 }
+python scripts/test_package.py "$installed/JetFetch.exe"
+if ($LASTEXITCODE -ne 0) { throw "Installed app test failed" }
+# Give the engine time to observe that the test application has exited.
+Start-Sleep -Seconds 3
 $uninstall = Start-Process "$installed/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
 if ($uninstall.ExitCode -ne 0 -or (Test-Path "$installed/JetFetch.exe")) { throw "Smoke uninstall failed" }

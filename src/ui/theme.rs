@@ -162,6 +162,25 @@ pub fn pill(
     p: Palette,
     primary: bool,
 ) -> Stateful<Div> {
+    let (background, foreground, hover) = if primary {
+        (rgb(0x006fee), rgb(0xffffff), rgb(0x005fd2))
+    } else {
+        (p.subtle, p.dim, p.hover)
+    };
+    styled_pill(id, label, background, foreground, hover)
+}
+
+pub fn danger_pill(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+    styled_pill(id, label, rgb(0xd62250), rgb(0xffffff), rgb(0xbc173f))
+}
+
+fn styled_pill(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    background: Rgba,
+    foreground: Rgba,
+    hover: Rgba,
+) -> Stateful<Div> {
     clickable(id, label)
         .h(px(38.))
         .px(px(17.))
@@ -169,9 +188,9 @@ pub fn pill(
         .rounded_full()
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(14.))
-        .bg(if primary { rgb(0x006fee) } else { p.subtle })
-        .text_color(if primary { rgb(0xffffff) } else { p.dim })
-        .hover(move |s| s.bg(if primary { rgb(0x005fd2) } else { p.hover }))
+        .bg(background)
+        .text_color(foreground)
+        .hover(move |s| s.bg(hover))
 }
 
 pub fn tool(

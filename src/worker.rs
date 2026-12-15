@@ -19,6 +19,8 @@ pub enum Command {
     Pause(Option<Uuid>),
     Resume(Option<Uuid>),
     Remove(Uuid),
+    ClearCompleted(std::collections::HashSet<Uuid>),
+    Export(Vec<Uuid>, std::path::PathBuf),
     Prioritize(Uuid),
     Inspect(Option<Uuid>),
     Configure(Settings),
@@ -31,6 +33,8 @@ pub enum Event {
     Progress(Vec<(usize, crate::model::Download)>),
     Engine(Option<String>),
     Added(usize),
+    Cleared(usize),
+    Exported,
     Saved,
     Error(String),
 }
@@ -78,6 +82,13 @@ impl Worker {
                 match commands.recv_timeout(period) {
                     Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Ok(Command::Inspect(id)) => worker.inspect = id,
+                    Ok(Command::Export(ids, path)) => {
+                        let result = crate::history::export(&worker.library.tasks, &ids, &path);
+                        worker.emit(match result {
+                            Ok(()) => Event::Exported,
+                            Err(_) => Event::Error(t("history_export_error").into()),
+                        })
+                    }
                     Ok(command) => {
                         let response = worker.apply(command);
                         worker.refresh(true);
@@ -175,9 +186,22 @@ impl Worker {
                             || (id.is_some() && task.status == Status::Failed))
                     {
                         task.status = Status::Queued;
+                        task.finished = None;
                         task.error = None;
                     }
                 }
+            }
+            Command::ClearCompleted(ids) => {
+                // The confirmation captured exact IDs. A download that finishes
+                // while the dialog is open must still be visible afterwards.
+                let mut next = self.library.clone();
+                next.tasks
+                    .retain(|d| d.status != Status::Complete || !ids.contains(&d.id));
+                let count = self.library.tasks.len() - next.tasks.len();
+                self.store.save(&next).context(t("save_error"))?;
+                self.library = next;
+                self.last_save = Instant::now();
+                return Ok(Some(Event::Cleared(count)));
             }
             Command::Remove(id) => {
                 let index = self
@@ -230,7 +254,7 @@ impl Worker {
                 return Ok(Some(Event::Saved));
             }
             Command::Reconnect => self.connect(),
-            Command::Quit | Command::Inspect(_) => unreachable!(),
+            Command::Quit | Command::Inspect(_) | Command::Export(..) => unreachable!(),
         }
         Ok(None)
     }
@@ -419,7 +443,7 @@ impl Worker {
             }
         }
         if !published.is_empty() {
-            self.library.trim_history();
+            self.library.trim_statistics();
         }
         if dirty || self.last_save.elapsed() > Duration::from_secs(5) {
             match self.save() {

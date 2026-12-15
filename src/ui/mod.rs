@@ -1,5 +1,6 @@
 mod dashboard;
 mod dialogs;
+mod history;
 mod media;
 mod subscriptions;
 mod swarm;
@@ -20,7 +21,10 @@ use std::{path::PathBuf, time::Duration};
 use theme::*;
 use uuid::Uuid;
 
-actions!(downloader, [Quit, Add, Preferences, Find, Confirm]);
+actions!(
+    downloader,
+    [Quit, Add, Preferences, Find, Confirm, ShowHistory]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let key = |mac, other| {
@@ -35,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-n", "ctrl-n"), Add, None),
         KeyBinding::new(key("cmd-,", "ctrl-,"), Preferences, None),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(key("cmd-shift-h", "ctrl-h"), ShowHistory, None),
         KeyBinding::new(key("cmd-enter", "ctrl-enter"), Confirm, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -48,7 +53,10 @@ fn menus(cx: &mut App) {
             MenuItem::Separator,
             MenuItem::action(t("quit"), Quit),
         ]),
-        Menu::new(t("file")).items([MenuItem::action(t("new_menu"), Add)]),
+        Menu::new(t("file")).items([
+            MenuItem::action(t("new_menu"), Add),
+            MenuItem::action(t("history_title"), ShowHistory),
+        ]),
         Menu::new(t("edit")).items([
             MenuItem::action(t("undo"), input::Undo),
             MenuItem::action(t("redo"), input::Redo),
@@ -68,6 +76,7 @@ enum Filter {
     Dashboard,
     Media,
     Feeds,
+    History,
     All,
     State(Status),
     Type(Category),
@@ -79,6 +88,7 @@ impl Filter {
             Self::Dashboard => t("dashboard"),
             Self::Media => t("video_name"),
             Self::Feeds => t("subscriptions"),
+            Self::History => t("history"),
             Self::All => t("all"),
             Self::State(s) => s.label(),
             Self::Type(c) => c.label(),
@@ -87,6 +97,7 @@ impl Filter {
     fn matches(self, task: &Download) -> bool {
         match self {
             Self::Dashboard | Self::Media | Self::Feeds | Self::All => true,
+            Self::History => matches!(task.status, Status::Complete | Status::Failed),
             Self::State(s) => task.status == s,
             Self::Type(c) => Category::of(&task.name) == c,
         }
@@ -99,6 +110,7 @@ enum Panel {
     Settings,
     Details(Uuid),
     Remove(Uuid),
+    ClearHistory,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +125,7 @@ pub struct Downloader {
     modal_focus: FocusHandle,
     library: Library,
     index: transfers::TransferIndex,
+    history: history::History,
     sender: Client,
     offline: Option<String>,
     filter: Filter,
@@ -162,7 +175,9 @@ impl Downloader {
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 app.inspect(None, cx);
-                app.filter = Filter::All;
+                if app.filter != Filter::History {
+                    app.filter = Filter::All;
+                }
             }
             cx.notify();
         })
@@ -252,6 +267,7 @@ impl Downloader {
             focus,
             modal_focus: cx.focus_handle(),
             index: transfers::TransferIndex::new(&library.tasks),
+            history: Default::default(),
             library,
             sender,
             offline: None,
@@ -337,6 +353,13 @@ impl Downloader {
                 self.select(Filter::All, window, cx);
                 self.message(format!("{} · {count}", t("added")), cx);
             }
+            Event::Cleared(n) => {
+                self.submitting = false;
+                self.panel = None;
+                self.focus.focus(window, cx);
+                self.message(format!("{} · {n}", t("history_cleared")), cx);
+            }
+            Event::Exported => self.message(t("history_exported"), cx),
             Event::Saved => {
                 self.panel = None;
                 self.submitting = false;
@@ -525,6 +548,11 @@ impl Downloader {
                     self.error = Some(t("limit_error").into());
                 }
             }
+            Some(Panel::ClearHistory) => {
+                self.submitting = true;
+                let ids = self.history.clear.clone();
+                self.send(Command::ClearCompleted(ids), cx);
+            }
             Some(Panel::Remove(id)) => {
                 self.inspect(None, cx);
                 self.send(Command::Remove(id), cx);
@@ -675,6 +703,11 @@ impl Render for Downloader {
                         _ => &app.search,
                     };
                     input.update(cx, |s, cx| s.focus(w, cx));
+                }
+            }))
+            .on_action(cx.listener(|app, _: &ShowHistory, w, cx| {
+                if app.panel.is_none() {
+                    app.select(Filter::History, w, cx);
                 }
             }))
             .on_action(cx.listener(|app, _: &Confirm, w, cx| app.confirm(w, cx)))

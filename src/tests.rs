@@ -692,3 +692,111 @@ fn history_benchmark() {
     let len = fs::metadata(dir.path().join("library.json")).unwrap().len();
     println!("10,000 completed tasks, {len} bytes, save {save:?}, open {read:?}");
 }
+
+#[test]
+fn history_survives_statistics_retention_and_old_profiles() {
+    let dir = tempdir().unwrap();
+    let (store, mut library) = Store::open(dir.path()).unwrap();
+    library.tasks=library.prepare(batch(dir.path(),
+        "https://example.org/report.pdf?signature=keep-private\nhttps://example.org/part.zip\nhttps://example.org/error.zip")).unwrap();
+    let old = crate::history::since(90);
+    let task = &mut library.tasks[0];
+    task.created = old - 30;
+    task.complete(1024);
+    task.finished = Some(old);
+    let id = task.id;
+    library.tasks[1].status = Status::Paused;
+    library.tasks[2].fail("404".to_string());
+    let failed = library.tasks[2].finished;
+    library.daily.insert("2001-01-01".into(), Daily::default());
+    store.save(&library).unwrap();
+    drop(store);
+    let (store, loaded) = Store::open(dir.path()).unwrap();
+    assert!(loaded.daily.is_empty());
+    assert_eq!(loaded.tasks.len(), 3);
+    assert_eq!(loaded.tasks[0].id, id);
+    assert_eq!(loaded.tasks[0].history_time(), old);
+    assert_eq!(loaded.tasks[1].status, Status::Paused);
+    assert_eq!(loaded.tasks[2].finished, failed);
+    assert!(loaded.tasks[2].finished.is_some());
+    assert!(old < crate::history::since(30));
+    assert!(!crate::history::display_time(old).is_empty());
+    // Simulate a pre-1.0 record without a finish timestamp.
+    let file = dir.path().join("library.json");
+    let mut json = serde_json::to_value(&loaded).unwrap();
+    json["tasks"][0].as_object_mut().unwrap().remove("finished");
+    fs::write(file, serde_json::to_vec(&json).unwrap()).unwrap();
+    drop(store);
+    let (_, old_layout) = Store::open(dir.path()).unwrap();
+    assert_eq!(old_layout.tasks[0].history_time(), old - 30);
+    assert_eq!(old_layout.tasks[0].finished, None);
+}
+
+#[test]
+fn history_export_is_private_bounded_and_never_overwrites() {
+    let dir = tempdir().unwrap();
+    let mut tasks=Library::default().prepare(batch(dir.path(),
+       "https://example.org/%3D1%2B2.csv?key=private-query\nhttps://example.org/skip.txt\nhttps://example.com/pending")).unwrap();
+    tasks[0].complete(4096);
+    tasks[1].complete(9900);
+    let ids = [tasks[0].id, tasks[2].id];
+    let file = dir.path().join("history.csv");
+    crate::history::export(&tasks, &ids, &file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains("example.org") && text.contains("4096") && text.contains("'=1+2.csv"));
+    for forbidden in [
+        "private-query",
+        "skip.txt",
+        "pending",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert!(!text.contains(forbidden));
+    }
+    assert!(crate::history::export(&tasks, &ids, &file).is_err());
+    assert_eq!(text, fs::read_to_string(file).unwrap());
+    assert!(crate::history::export(&tasks, &ids, &dir.path().join("bad.cmd")).is_err());
+}
+
+#[test]
+#[ignore = "starts the packaged aria2 engine, does not make external requests"]
+fn clearing_history_preserves_files_and_unselected_rows() {
+    let dir = tempdir().unwrap();
+    let (store, mut lib) = Store::open(dir.path()).unwrap();
+    lib.tasks = lib
+        .prepare(batch(
+            dir.path(),
+            "https://example.com/a.zip\nhttps://example.com/b.zip\nhttps://example.com/c.zip",
+        ))
+        .unwrap();
+    let id = lib.tasks[0].id;
+    let file = lib.tasks[0].path();
+    fs::write(&file, b"fixture").unwrap();
+    lib.tasks[0].complete(7);
+    lib.tasks[1].complete(11);
+    lib.tasks[2].fail("404".into());
+    let failed = lib.tasks[2].id;
+    lib.daily
+        .entry(today().to_string())
+        .or_default()
+        .record(&lib.tasks[0]);
+    store.save(&lib).unwrap();
+    let (tx, rx, handle) = Worker::spawn(store, lib);
+    tx.send(Command::ClearCompleted([id, failed].into_iter().collect()))
+        .unwrap();
+    wait_for(&rx, |state| state.tasks.len() == 2);
+    tx.send(Command::Quit).unwrap();
+    handle.join().unwrap();
+    let (_, reopened) = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .tasks
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["b.zip", "c.zip"]
+    );
+    assert_eq!(reopened.tasks[1].status, Status::Failed);
+    assert_eq!(reopened.daily.values().next().unwrap().total(), 7);
+    assert_eq!(fs::read(file).unwrap(), b"fixture");
+}

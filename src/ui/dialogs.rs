@@ -29,6 +29,7 @@ impl Downloader {
             Panel::New => t("new"),
             Panel::Settings => t("settings"),
             Panel::Details(_) => t("details"),
+            Panel::ClearHistory => t("history_confirm"),
             Panel::Remove(id) => {
                 if self
                     .library
@@ -57,6 +58,19 @@ impl Downloader {
             Panel::Settings => {
                 body = body.child(self.settings_form(p, cx));
                 confirm = Some(t("save"));
+            }
+            Panel::ClearHistory => {
+                body = body
+                    .child(
+                        text(
+                            format!("{} · {}", t("history_total"), self.history.clear.len()),
+                            15.,
+                            p.ink,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(text(t("history_keep"), 14., p.dim));
+                confirm = Some(t("history_clear"));
             }
             Panel::Details(id) | Panel::Remove(id) => {
                 if let Some(task) = self.library.tasks.iter().find(|item| item.id == id) {
@@ -88,6 +102,16 @@ impl Downloader {
                             )
                             .child(pair(t("status"), task.status.label().to_string()))
                             .child(pair(t("source"), task.host()))
+                            .child(pair(
+                                t("history_created"),
+                                crate::history::display_time(task.created),
+                            ))
+                            .when_some(task.finished, |s, at| {
+                                s.child(pair(
+                                    t("history_finished"),
+                                    crate::history::display_time(at),
+                                ))
+                            })
                             .when_some(task.video, |s, q| {
                                 s.child(pair(
                                     t("video_name"),
@@ -99,7 +123,12 @@ impl Downloader {
                             })
                             .when(task.video.is_none(), |s| {
                                 s.child(pair(t("sources"), (task.mirrors.len() + 1).to_string()))
-                                    .child(pair(t("connections"), task.connections.to_string()))
+                                    .when(task.status == Status::Active, |s| {
+                                        s.child(pair(
+                                            t("connections"),
+                                            task.connections.to_string(),
+                                        ))
+                                    })
                             })
                             .child(pair(
                                 t("progress"),
@@ -127,6 +156,15 @@ impl Downloader {
                                     })),
                             )
                             .child(spacer())
+                            .when(task.status == Status::Complete, |s| {
+                                s.child(
+                                    pill("again", t("history_restore"), p, false)
+                                        .child(t("history_restore"))
+                                        .on_click(
+                                            cx.listener(move |app, _, w, cx| app.again(id, w, cx)),
+                                        ),
+                                )
+                            })
                             .when(task.status == Status::Queued, |s| {
                                 s.child(
                                     pill("priority", t("priority"), p, false)
@@ -161,13 +199,14 @@ impl Downloader {
                         .on_click(cx.listener(|app, _, w, cx| app.close(w, cx))),
                 )
                 .child(
-                    pill("confirm", action, p, true)
-                        .child(action)
-                        .when(matches!(panel, Panel::Remove(_)), |s| {
-                            s.bg(rgb(0xe72a59)).hover(|s| s.bg(rgb(0xc5234a)))
-                        })
-                        .when(self.submitting, |s| s.opacity(0.5))
-                        .on_click(cx.listener(|app, _, w, cx| app.confirm(w, cx))),
+                    if matches!(panel, Panel::Remove(_) | Panel::ClearHistory) {
+                        danger_pill("confirm", action)
+                    } else {
+                        pill("confirm", action, p, true)
+                    }
+                    .child(action)
+                    .when(self.submitting, |s| s.opacity(0.5))
+                    .on_click(cx.listener(|app, _, w, cx| app.confirm(w, cx))),
                 );
         }
         let dialog = col()

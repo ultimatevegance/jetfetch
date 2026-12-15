@@ -3,6 +3,7 @@
 mod bridge;
 mod engine;
 mod feeds;
+mod history;
 mod i18n;
 mod model;
 mod runtime;

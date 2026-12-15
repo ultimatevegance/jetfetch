@@ -151,13 +151,37 @@ pub struct Download {
     pub done: u64,
     pub error: Option<String>,
     pub created: u64,
+    // Earlier libraries only recorded when a task was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<u64>,
     #[serde(skip)]
     pub speed: u64,
     #[serde(skip)]
     pub gid: Option<String>,
 }
 
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 impl Download {
+    pub fn history_time(&self) -> u64 {
+        self.finished.unwrap_or(self.created)
+    }
+
+    pub fn complete(&mut self, length: u64) {
+        self.total = length;
+        self.done = length;
+        self.status = Status::Complete;
+        self.finished = Some(timestamp());
+        self.gid = None;
+        self.speed = 0;
+        self.upload = 0;
+        self.connections = 0;
+    }
     pub fn path(&self) -> PathBuf {
         self.directory.join(&self.name)
     }
@@ -213,6 +237,7 @@ impl Download {
 
     pub fn fail(&mut self, reason: String) {
         self.status = Status::Failed;
+        self.finished = Some(timestamp());
         self.speed = 0;
         self.error = Some(reason);
         self.gid = None;
@@ -249,11 +274,7 @@ impl Download {
                 Err(e) => return Err(e).context(t("link_error")),
             }
         }
-        self.total = meta.len();
-        self.done = self.total;
-        self.status = Status::Complete;
-        self.gid = None;
-        self.speed = 0;
+        self.complete(meta.len());
         Ok(())
     }
 }
@@ -401,7 +422,7 @@ impl Library {
         result.reverse();
         result
     }
-    pub fn trim_history(&mut self) {
+    pub fn trim_statistics(&mut self) {
         let cutoff = today()
             .checked_sub(jiff::Span::new().days(29))
             .expect("recent date")
@@ -573,10 +594,8 @@ impl Library {
                 speed: 0,
                 error: None,
                 gid: None,
-                created: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+                created: timestamp(),
+                finished: None,
             });
         }
         if let Some(meta) = local {
@@ -588,7 +607,14 @@ impl Library {
 
 pub struct Store {
     file: PathBuf,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Unlock before close so a concurrent child spawn cannot delay a restart.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Store {
@@ -607,7 +633,12 @@ impl Store {
 
     pub fn open(dir: &Path) -> Result<(Self, Library)> {
         fs::create_dir_all(dir)?;
-        let lock = File::create(dir.join("app.lock"))?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("app.lock"))?;
         lock.try_lock().context(t("locked"))?;
         let file = dir.join("library.json");
         let mut library: Library = match fs::read(&file) {
@@ -615,7 +646,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => Library::default(),
             Err(e) => return Err(e.into()),
         };
-        library.trim_history();
+        library.trim_statistics();
         let settings = &library.settings;
         ensure!(
             (1..=12).contains(&settings.parallel)
@@ -655,7 +686,7 @@ impl Store {
                 );
             }
         }
-        Ok((Self { file, _lock: lock }, library))
+        Ok((Self { file, lock }, library))
     }
 
     pub fn save(&self, library: &Library) -> Result<()> {

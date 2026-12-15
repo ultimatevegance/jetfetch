@@ -39,7 +39,7 @@ impl TransferIndex {
 
     // Only a query, a sort change, or a queue mutation invalidates the row
     // order. A network tick does not parse every URL in the library again.
-    fn visible(
+    pub(super) fn visible(
         &self,
         tasks: &[Download],
         filter: Filter,
@@ -79,6 +79,9 @@ impl TransferIndex {
             })
             .collect();
         match sort {
+            Sort::Recent if filter == Filter::History => {
+                indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].history_time()))
+            }
             Sort::Recent => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].created)),
             Sort::Size => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].total)),
             Sort::Name => indices.sort_by_key(|&i| &fields()[i].0),
@@ -104,7 +107,7 @@ impl Downloader {
             clickable(("nav", index), filter.label())
                 .w_full()
                 .justify_start()
-                .h(px(30.))
+                .h(px(29.))
                 .px(px(12.))
                 .gap(px(if n >= 1000 { 7. } else { 11. }))
                 .rounded(px(11.))
@@ -147,10 +150,11 @@ impl Downloader {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(2.))
+            .gap(px(1.))
             .child(item(0, Filter::Dashboard, Icon::LayoutDashboard, p.dim, 0))
             .child(item(22, Filter::Media, Icon::Clapperboard, p.dim, 0))
             .child(item(23, Filter::Feeds, Icon::Rss, p.dim, 0))
+            .child(item(24, Filter::History, Icon::Calendar, p.dim, 0))
             .child(section(t("library")))
             .child(item(
                 1,
@@ -281,8 +285,16 @@ impl Downloader {
             .gap(px(14.))
             .child(
                 drag_bar().flex_1().h_full().flex().items_center().child(
-                    text(self.filter.label(), if compact { 22. } else { 25. }, p.ink)
-                        .font_weight(FontWeight::BOLD),
+                    text(
+                        if self.filter == Filter::History {
+                            t("history_title")
+                        } else {
+                            self.filter.label()
+                        },
+                        if compact { 22. } else { 25. },
+                        p.ink,
+                    )
+                    .font_weight(FontWeight::BOLD),
                 ),
             )
             .child(
@@ -392,7 +404,12 @@ impl Downloader {
                     .flex_1()
                     .min_h_0()
                     .when(dashboard, |s| s.child(self.dashboard(p, compact, cx)))
-                    .when(!dashboard, |s| s.child(self.transfers(p, compact, cx))),
+                    .when(self.filter == Filter::History, |s| {
+                        s.child(self.history_page(p, compact, cx))
+                    })
+                    .when(!dashboard && self.filter != Filter::History, |s| {
+                        s.child(self.transfers(p, compact, cx))
+                    }),
             )
             .child(footer)
     }
@@ -541,7 +558,7 @@ impl Downloader {
             )
     }
 
-    fn task_row(
+    pub(super) fn task_row(
         &self,
         task: &Download,
         p: Palette,
@@ -584,7 +601,16 @@ impl Downloader {
         }
         let detail = row()
             .gap(px(12.))
-            .child(text(size, 12., p.muted))
+            .child(text(size, 12., p.muted).flex_shrink_0())
+            .when(self.filter == Filter::History, |s| {
+                let date = crate::history::display_time(task.history_time());
+                let stamp = if task.finished.is_none() {
+                    format!("{} {date}", t("history_created"))
+                } else {
+                    date
+                };
+                s.child(text(stamp, 12., p.muted).flex_shrink_0())
+            })
             .when(status == Status::Active, |s| {
                 s.child(text(rate(task.speed), 12., p.blue))
                     .when_some(eta, |s, seconds| {
@@ -647,7 +673,7 @@ impl Downloader {
                     .child(
                         tool(format!("action-{id}"), label, action, p).on_click(cx.listener(
                             move |app, _, _, cx| match status {
-                                Status::Complete if path.is_file() => cx.reveal_path(&path),
+                                Status::Complete if path.exists() => cx.reveal_path(&path),
                                 Status::Complete => app.message(t("missing_file"), cx),
                                 Status::Active | Status::Queued => {
                                     app.send(Command::Pause(Some(id)), cx)

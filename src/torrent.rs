@@ -342,11 +342,7 @@ impl Torrent {
         } else {
             fs::hard_link(&payload, dest)?;
         }
-        task.total = sources.iter().map(|v| v.2).sum();
-        task.done = task.total;
-        task.status = crate::model::Status::Complete;
-        task.gid = None;
-        task.speed = 0;
+        task.complete(sources.iter().map(|v| v.2).sum());
         Ok(())
     }
 }
