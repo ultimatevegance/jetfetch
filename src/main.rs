@@ -1,11 +1,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod bridge;
 mod engine;
+mod feeds;
 mod i18n;
 mod model;
 #[cfg(test)]
 mod tests;
+mod torrent;
 mod ui;
+mod video;
 mod worker;
 
 use gpui::{prelude::*, *};
@@ -28,7 +32,11 @@ impl AssetSource for Assets {
 }
 
 fn main() -> anyhow::Result<()> {
-    let (store, library) = Store::open(&Store::location()?)?;
+    let root = Store::location()?;
+    if !bridge::startup(&root)? {
+        return Ok(());
+    }
+    let (store, library) = Store::open(&root)?;
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         library.settings.language.activate();

@@ -1,0 +1,62 @@
+{
+  "description": {
+    "message": "將連結、媒體串流或影片網頁交給 JetFetch 桌面下載器確認。"
+  },
+  "link": {
+    "message": "透過 JetFetch 下載連結"
+  },
+  "media": {
+    "message": "用 JetFetch 開啟媒體"
+  },
+  "page": {
+    "message": "用 JetFetch 分析目前頁面"
+  },
+  "auto": {
+    "message": "跟隨系統"
+  },
+  "video": {
+    "message": "影片與音訊"
+  },
+  "direct": {
+    "message": "檔案連結"
+  },
+  "pageLabel": {
+    "message": "影片網頁或媒體連結"
+  },
+  "linksLabel": {
+    "message": "檔案或磁力連結，每行一個"
+  },
+  "scan": {
+    "message": "掃描目前分頁的媒體"
+  },
+  "send": {
+    "message": "傳送至 JetFetch"
+  },
+  "invalid": {
+    "message": "請檢查連結類型與數量。"
+  },
+  "sent": {
+    "message": "已傳送，請在 JetFetch 中確認。"
+  },
+  "notice": {
+    "message": "下載前須在桌面端確認。請僅儲存有權下載的媒體。"
+  },
+  "rejected": {
+    "message": "JetFetch 無法接受此請求。"
+  },
+  "setup": {
+    "message": "無法連接桌面端。請查看下方的連線設定指南。"
+  },
+  "guide": {
+    "message": "桌面連線指南"
+  },
+  "choose": {
+    "message": "先選取一個媒體來源，再傳送至 JetFetch。"
+  },
+  "empty": {
+    "message": "未找到媒體連結。請嘗試播放後再掃描，或傳送網頁連結。"
+  },
+  "unavailable": {
+    "message": "Chrome 無法掃描目前分頁，請開啟一般網頁。"
+  }
+}

@@ -7,8 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
 use std::{
-    fs,
-    io::ErrorKind,
+    collections::HashMap,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -21,6 +20,7 @@ pub enum Command {
     Resume(Option<Uuid>),
     Remove(Uuid),
     Prioritize(Uuid),
+    Inspect(Option<Uuid>),
     Configure(Settings),
     Reconnect,
     Quit,
@@ -42,6 +42,8 @@ pub struct Worker {
     engine: Option<Engine>,
     events: Sender<Event>,
     last_save: Instant,
+    inspect: Option<Uuid>,
+    videos: HashMap<Uuid, crate::video::Job>,
 }
 
 impl Worker {
@@ -58,6 +60,8 @@ impl Worker {
                 engine: None,
                 events,
                 last_save: Instant::now(),
+                inspect: None,
+                videos: HashMap::new(),
             };
             worker.connect();
             worker.refresh(true);
@@ -70,18 +74,20 @@ impl Worker {
                 };
                 match commands.recv_timeout(period) {
                     Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(Command::Inspect(id)) => worker.inspect = id,
                     Ok(command) => {
-                        match worker.apply(command) {
+                        let response = worker.apply(command);
+                        worker.refresh(true);
+                        match response {
                             Ok(Some(event)) => worker.emit(event),
                             Ok(None) => (),
                             Err(e) => worker.emit(Event::Error(format!("{e:#}"))),
                         }
-                        worker.refresh(true);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if worker.engine.as_mut().is_some_and(Engine::stopped) {
                             worker.disconnect(t("engine_exit").into());
-                        } else if busy && worker.engine.is_some() {
+                        } else if busy && (worker.engine.is_some() || !worker.videos.is_empty()) {
                             worker.refresh(false);
                         }
                     }
@@ -113,6 +119,9 @@ impl Worker {
     fn disconnect(&mut self, message: String) {
         self.emit(Event::Engine(Some(message)));
         for task in &mut self.library.tasks {
+            if task.video.is_some() {
+                continue;
+            }
             task.gid = None;
             task.speed = 0;
             if task.status == Status::Active {
@@ -130,7 +139,11 @@ impl Worker {
                 let n = tasks.len();
                 self.library.tasks.extend(tasks);
                 if let Err(err) = self.save() {
-                    self.library.tasks.truncate(self.library.tasks.len() - n);
+                    for task in self.library.tasks.drain(self.library.tasks.len() - n..) {
+                        if task.peer.is_some() {
+                            let _ = task.clean_partial();
+                        }
+                    }
                     return Err(err);
                 }
                 return Ok(Some(Event::Added(n)));
@@ -146,6 +159,7 @@ impl Worker {
                                 .context(t("disconnected"))?
                                 .pause(gid)?;
                         }
+                        self.videos.remove(&task.id);
                         task.status = Status::Paused;
                         task.speed = 0;
                     }
@@ -170,20 +184,17 @@ impl Worker {
                     .position(|t| t.id == id)
                     .context(t("not_found"))?;
                 let task = &self.library.tasks[index];
+                self.videos.remove(&id);
                 if let Some(gid) = &task.gid {
                     self.engine
                         .as_ref()
                         .context(t("disconnected"))?
                         .remove(gid)?;
                 }
-                if task.status != Status::Complete {
-                    for path in [task.part(), task.control()] {
-                        if let Err(e) = fs::remove_file(path)
-                            && e.kind() != ErrorKind::NotFound
-                        {
-                            self.emit(Event::Error(format!("{} · {e}", t("cleanup"))));
-                        }
-                    }
+                if task.status != Status::Complete
+                    && let Err(e) = task.clean_partial()
+                {
+                    self.emit(Event::Error(format!("{} · {e}", t("cleanup"))));
                 }
                 self.library.tasks.remove(index);
             }
@@ -216,7 +227,7 @@ impl Worker {
                 return Ok(Some(Event::Saved));
             }
             Command::Reconnect => self.connect(),
-            Command::Quit => unreachable!(),
+            Command::Quit | Command::Inspect(_) => unreachable!(),
         }
         Ok(None)
     }
@@ -246,17 +257,52 @@ impl Worker {
                         return;
                     }
                 };
-                let mut reserved = self.library.reserved();
+                let mut reserved = if progress.iter().any(|p| p.status == "complete") {
+                    self.library.reserved()
+                } else {
+                    Default::default()
+                };
                 let active = self
                     .library
                     .tasks
                     .iter_mut()
-                    .filter(|t| t.status == Status::Active);
+                    .filter(|t| t.status == Status::Active && t.gid.is_some());
                 for (task, p) in active.zip(progress) {
                     task.total = p.total_length.parse().unwrap_or(0);
                     task.done = p.completed_length.parse().unwrap_or(0);
                     task.speed = p.download_speed.parse().unwrap_or(0);
+                    task.upload = p
+                        .upload_speed
+                        .as_deref()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    task.connections = p
+                        .connections
+                        .as_deref()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    if let Some(peer) = &mut task.peer
+                        && peer.ready
+                    {
+                        peer.bitfield = p.bitfield.clone().unwrap_or_default();
+                        peer.uploaded = p
+                            .upload_length
+                            .as_deref()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                        if self.inspect == Some(task.id)
+                            && let Some(gid) = &task.gid
+                            && let Ok(live) = engine.inspect(gid, peer.manifest.count)
+                        {
+                            peer.live = live.into();
+                        }
+                    }
                     match p.status.as_str() {
+                        "complete" if task.peer.as_ref().is_some_and(|p| !p.ready) => {
+                            if let Err(err) = crate::torrent::Torrent::resolve(task) {
+                                task.fail(format!("{err:#}"));
+                            }
+                        }
                         "complete" => {
                             if let Err(e) = task.publish(&mut reserved) {
                                 task.fail(format!("{e:#}"));
@@ -266,7 +312,7 @@ impl Worker {
                                     .entry(crate::model::today().to_string())
                                     .or_default()
                                     .record(task);
-                                published.push(task.part());
+                                published.push(task.clone());
                             }
                         }
                         "error" | "removed" => task.fail(p.reason()),
@@ -279,6 +325,51 @@ impl Worker {
                     dirty = true;
                 }
             }
+        }
+        if !self.videos.is_empty() {
+            let mut reserved = None;
+            for task in self
+                .library
+                .tasks
+                .iter_mut()
+                .filter(|t| t.status == Status::Active && t.video.is_some())
+            {
+                let Some(job) = self.videos.get_mut(&task.id) else {
+                    continue;
+                };
+                match job.poll(task) {
+                    Ok(false) => continue,
+                    Ok(true) => {
+                        reserved.get_or_insert_with(Vec::new).push(task.id);
+                    }
+                    Err(error) => task.fail(format!("{error:#}")),
+                }
+                self.videos.remove(&task.id);
+                dirty = true;
+            }
+            if let Some(ids) = reserved {
+                let mut names = self.library.reserved();
+                for task in self
+                    .library
+                    .tasks
+                    .iter_mut()
+                    .filter(|t| ids.contains(&t.id))
+                {
+                    match task.publish(&mut names) {
+                        Ok(()) => {
+                            self.library
+                                .daily
+                                .entry(crate::model::today().to_string())
+                                .or_default()
+                                .record(task);
+                            published.push(task.clone());
+                        }
+                        Err(error) => task.fail(format!("{error:#}")),
+                    }
+                }
+            }
+        }
+        {
             let settings = &self.library.settings;
             let mut n = self
                 .library
@@ -295,6 +386,24 @@ impl Worker {
                 if n >= settings.parallel as usize {
                     break;
                 }
+                if let Some(q) = task.video {
+                    match crate::video::Job::start(
+                        task,
+                        q,
+                        settings.connections,
+                        settings.limit_kib,
+                    ) {
+                        Ok(job) => {
+                            self.videos.insert(task.id, job);
+                            task.status = Status::Active;
+                            n += 1;
+                        }
+                        Err(error) => task.fail(format!("{error:#}")),
+                    }
+                    dirty = true;
+                    continue;
+                }
+                let Some(engine) = &self.engine else { continue };
                 match engine.start(task, settings.connections) {
                     Ok(gid) => {
                         task.gid = Some(gid);
@@ -313,7 +422,7 @@ impl Worker {
             match self.save() {
                 Ok(()) => {
                     for part in published {
-                        let _ = fs::remove_file(part);
+                        let _ = part.clean_partial();
                     }
                 }
                 Err(e) => self.emit(Event::Error(format!("{e:#}"))),

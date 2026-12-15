@@ -1,4 +1,7 @@
-use crate::i18n::t;
+use crate::{
+    i18n::t,
+    torrent::{self, PeerTask, Torrent},
+};
 use anyhow::{Context, Result, bail, ensure};
 use directories::{ProjectDirs, UserDirs};
 use percent_encoding::percent_decode_str;
@@ -22,6 +25,7 @@ pub struct Settings {
     pub connections: u8,
     pub limit_kib: u32,
     pub dark: bool,
+    pub feeds: Vec<String>,
     pub language: crate::i18n::Language,
     /// Percentage of the desktop visible through the window tint. Zero is opaque.
     pub glass: u8,
@@ -38,6 +42,7 @@ impl Default for Settings {
             connections: 8,
             limit_kib: 0,
             dark: true,
+            feeds: Vec::new(),
             language: Default::default(),
             glass: 28,
         }
@@ -126,6 +131,16 @@ impl Category {
 pub struct Download {
     pub id: Uuid,
     pub url: String,
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    #[serde(default)]
+    pub peer: Option<PeerTask>,
+    #[serde(default)]
+    pub video: Option<crate::video::Quality>,
+    #[serde(skip)]
+    pub upload: u64,
+    #[serde(skip)]
+    pub connections: u32,
     pub name: String,
     pub directory: PathBuf,
     pub sha256: Option<String>,
@@ -157,7 +172,27 @@ impl Download {
         self.directory.join(format!("{}.aria2", self.part_name()))
     }
 
+    pub fn clean_partial(&self) -> std::io::Result<()> {
+        if self.peer.is_some() || self.video.is_some() {
+            if self.part().try_exists()? {
+                fs::remove_dir_all(self.part())?;
+            }
+        } else {
+            for path in [self.part(), self.control()] {
+                if let Err(err) = fs::remove_file(path)
+                    && err.kind() != ErrorKind::NotFound
+                {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn host(&self) -> String {
+        if self.peer.is_some() {
+            return "BitTorrent".to_string();
+        }
         Url::parse(&self.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
@@ -184,7 +219,19 @@ impl Download {
     // Link first: another process creating the destination while we download
     // must never cause an overwrite. Both paths live on the same volume.
     pub fn publish(&mut self, reserved: &mut HashSet<String>) -> Result<()> {
-        let part = self.part();
+        if self.peer.is_some() {
+            return Torrent::publish(self, reserved);
+        }
+        let part = if let Some(q) = self.video {
+            let path = self.part().join(format!("media.{}", q.extension()));
+            ensure!(
+                path.metadata().is_ok_and(|m| m.len() > 0),
+                t("video_failure")
+            );
+            path
+        } else {
+            self.part()
+        };
         let meta = fs::symlink_metadata(&part).context(t("part_missing"))?;
         ensure!(meta.is_file(), t("part_type"));
         ensure!(
@@ -238,7 +285,7 @@ pub struct Library {
     pub tasks: Vec<Download>,
 }
 
-fn safe_name(name: &str) -> Result<()> {
+pub(crate) fn safe_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty() && !name.starts_with('.') && name.len() <= 230,
         t("bad_name")
@@ -249,10 +296,27 @@ fn safe_name(name: &str) -> Result<()> {
                 || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
         t("name_chars")
     );
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.as_bytes()[3].is_ascii_digit());
+    ensure!(!reserved && !name.ends_with([' ', '.']), t("name_chars"));
     Ok(())
 }
 
-fn available_name(directory: &Path, name: &str, reserved: &mut HashSet<String>) -> Result<String> {
+pub(crate) fn available_name(
+    directory: &Path,
+    name: &str,
+    reserved: &mut HashSet<String>,
+) -> Result<String> {
     let (stem, suffix) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
     for n in 0..10000 {
         let candidate = if n == 0 {
@@ -270,12 +334,16 @@ fn available_name(directory: &Path, name: &str, reserved: &mut HashSet<String>) 
     bail!(t("many_names"))
 }
 
-fn parse_url(raw: &str) -> Result<Url> {
+pub(crate) fn parse_url(raw: &str) -> Result<Url> {
     ensure!(
         raw.len() < 16384 && !raw.contains(char::is_control),
         t("long_link")
     );
     let mut url = Url::parse(raw).context(t("bad_link"))?;
+    if url.scheme() == "magnet" {
+        torrent::magnet(&url)?;
+        return Ok(url);
+    }
     ensure!(
         matches!(url.scheme(), "http" | "https" | "ftp") && url.host_str().is_some(),
         t("protocol")
@@ -294,6 +362,9 @@ pub struct Batch {
     pub checksum: String,
     pub directory: PathBuf,
     pub paused: bool,
+    pub mirrors: bool,
+    pub torrent: Option<std::sync::Arc<Torrent>>,
+    pub video: Option<crate::video::Quality>,
 }
 
 impl Library {
@@ -330,8 +401,11 @@ impl Library {
 
     // Validate a batch in full before accepting any task.
     pub fn prepare(&self, batch: Batch) -> Result<Vec<Download>> {
-        let lines: Vec<_> = batch
-            .links
+        let local = batch.torrent.as_ref();
+        let source = local.map(|meta| format!("magnet:?xt=urn:btih:{}", meta.hash));
+        let lines: Vec<_> = source
+            .as_deref()
+            .unwrap_or(&batch.links)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -339,9 +413,20 @@ impl Library {
         ensure!(!lines.is_empty(), t("empty"));
         ensure!(lines.len() <= 100, t("too_many"));
         let name = batch.name.trim();
+        if let Some(q) = batch.video {
+            ensure!(
+                lines.len() == 1
+                    && local.is_none()
+                    && !batch.mirrors
+                    && batch.checksum.is_empty()
+                    && name.ends_with(&format!(".{}", q.extension())),
+                t("video_url")
+            );
+            crate::video::web_url(lines[0])?;
+        }
         let checksum = batch.checksum.trim().to_ascii_lowercase();
         ensure!(
-            lines.len() == 1 || (name.is_empty() && checksum.is_empty()),
+            batch.mirrors || lines.len() == 1 || (name.is_empty() && checksum.is_empty()),
             t("single_only")
         );
         ensure!(
@@ -360,7 +445,14 @@ impl Library {
             .map(|t| t.url.clone())
             .collect();
         let mut reserved = self.reserved();
-        let mut tasks = Vec::new();
+        let mut tasks: Vec<Download> = Vec::new();
+        let mut hashes: HashSet<_> = self
+            .tasks
+            .iter()
+            .filter(|d| d.status != Status::Complete)
+            .filter_map(|d| d.peer.as_ref().map(|p| p.hash.clone()))
+            .collect();
+        ensure!(!batch.mirrors || lines.len() > 1, t("bad_mirror"));
         for (i, raw) in lines.iter().enumerate() {
             let url =
                 parse_url(raw).map_err(|e| anyhow::anyhow!("{} {} · {e}", t("line"), i + 1))?;
@@ -371,12 +463,38 @@ impl Library {
                 i + 1,
                 t("duplicate")
             );
+            let mut peer = None;
+            let mut display = None;
+            if url.scheme() == "magnet" {
+                ensure!(!batch.mirrors, t("bad_mirror"));
+                ensure!(name.is_empty() && checksum.is_empty(), t("bt_name"));
+                let (filename, hash) = torrent::magnet(&url)?;
+                ensure!(hashes.insert(hash.clone()), t("duplicate"));
+                display = Some(local.map_or(filename, |meta| meta.name.clone()));
+                let selected = local.map_or_else(Vec::new, |meta| meta.selected());
+                ensure!(local.is_none() || !selected.is_empty(), t("bt_select"));
+                peer = Some(PeerTask {
+                    hash,
+                    selected,
+                    ready: local.is_some(),
+                    manifest: local.map(|meta| meta.manifest()).unwrap_or_default().into(),
+                    bitfield: String::new(),
+                    live: Default::default(),
+                    uploaded: 0,
+                });
+            }
+            if batch.mirrors && i > 0 {
+                tasks[0].mirrors.push(url.to_string());
+                continue;
+            }
             let segment = url
                 .path_segments()
                 .and_then(|mut s| s.next_back())
                 .unwrap_or_default();
             let decoded = percent_decode_str(segment).decode_utf8_lossy();
-            let filename = if !name.is_empty() {
+            let filename = if let Some(ref s) = display {
+                s.as_str()
+            } else if !name.is_empty() {
                 name
             } else if decoded.trim().is_empty() {
                 "download"
@@ -387,6 +505,11 @@ impl Library {
             tasks.push(Download {
                 id: Uuid::new_v4(),
                 url: url.to_string(),
+                mirrors: Vec::new(),
+                peer,
+                video: batch.video,
+                upload: 0,
+                connections: 0,
                 name: available_name(&batch.directory, filename, &mut reserved)?,
                 directory: batch.directory.clone(),
                 sha256: (!checksum.is_empty()).then(|| checksum.clone()),
@@ -406,6 +529,9 @@ impl Library {
                     .as_secs(),
             });
         }
+        if let Some(meta) = local {
+            meta.cache(&tasks[0])?;
+        }
         Ok(tasks)
     }
 }
@@ -420,6 +546,9 @@ impl Store {
         if let Some(path) = std::env::var_os("JETFETCH_HOME") {
             return Ok(path.into());
         }
+        Self::default_location()
+    }
+    pub fn default_location() -> Result<PathBuf> {
         Ok(ProjectDirs::from("app", "jetfetch", "JetFetch")
             .context(t("no_home"))?
             .data_local_dir()
@@ -446,14 +575,31 @@ impl Store {
         );
         for item in &mut library.tasks {
             safe_name(&item.name)?;
-            parse_url(&item.url)?;
+            let url = parse_url(&item.url)?;
+            ensure!(
+                (url.scheme() == "magnet") == item.peer.is_some(),
+                t("bad_magnet")
+            );
+            if let Some(q) = item.video {
+                ensure!(
+                    matches!(url.scheme(), "http" | "https")
+                        && item.name.ends_with(&format!(".{}", q.extension())),
+                    t("video_url")
+                );
+            }
+            if let Some(peer) = &item.peer {
+                ensure!(torrent::magnet(&url)?.1 == peer.hash, t("bad_magnet"));
+            }
+            for mirror in &item.mirrors {
+                ensure!(parse_url(mirror)?.scheme() != "magnet", t("bad_mirror"));
+            }
             ensure!(item.directory.is_absolute(), t("bad_path"));
             if item.status == Status::Active {
                 item.status = Status::Queued;
             }
-            if item.status == Status::Complete {
+            if item.status == Status::Complete && item.video.is_none() {
                 // Recovery after a quit between saving completion and unlinking the staging file.
-                if item.path().is_file() {
+                if item.peer.is_none() && item.path().is_file() {
                     let _ = fs::remove_file(item.part());
                 }
             }

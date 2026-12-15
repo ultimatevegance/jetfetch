@@ -9,12 +9,12 @@ impl Downloader {
             totals[Category::of(&item.name) as usize] += 1;
         }
         let item = |index: usize, filter: Filter, glyph: Icon, color: Rgba, n: usize| {
-            let selected = filter == self.filter;
+            let selected = filter == self.filter && self.inspected.is_none();
             let fg = if selected { p.blue } else { p.dim };
             clickable(("nav", index), filter.label())
                 .w_full()
                 .justify_start()
-                .h(px(33.))
+                .h(px(30.))
                 .px(px(12.))
                 .gap(px(11.))
                 .rounded(px(11.))
@@ -40,7 +40,7 @@ impl Downloader {
             text(label, 11., p.muted)
                 .font_weight(FontWeight::SEMIBOLD)
                 .ml(px(13.))
-                .mt(px(16.))
+                .mt(px(11.))
                 .mb(px(5.))
         };
         let mut nav = col()
@@ -50,6 +50,8 @@ impl Downloader {
             .overflow_y_scroll()
             .gap(px(2.))
             .child(item(0, Filter::Dashboard, Icon::LayoutDashboard, p.dim, 0))
+            .child(item(22, Filter::Media, Icon::Clapperboard, p.dim, 0))
+            .child(item(23, Filter::Feeds, Icon::Rss, p.dim, 0))
             .child(section(t("library")))
             .child(item(
                 1,
@@ -144,6 +146,21 @@ impl Downloader {
     }
 
     pub(super) fn content(&self, p: Palette, compact: bool, cx: &Context<Self>) -> Div {
+        if let Some(id) = self.inspected
+            && let Some(task) = self
+                .library
+                .tasks
+                .iter()
+                .find(|d| d.id == id && d.peer.is_some())
+        {
+            return self.torrent_page(task, p, compact, cx);
+        }
+        if self.filter == Filter::Feeds {
+            return self.feeds_page(p, compact, cx);
+        }
+        if self.filter == Filter::Media {
+            return self.media_page(p, compact, cx);
+        }
         let pad = px(if compact { 18. } else { 28. });
         let dashboard = self.filter == Filter::Dashboard;
         let limit = self.library.settings.limit_kib;

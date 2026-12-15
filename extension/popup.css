@@ -1,0 +1,25 @@
+:root{font:14px/1.5 system-ui,sans-serif;color:#f5f8ff;background:#141822;color-scheme:dark;--muted:#acb7cd;--paper:#222835;--tint:#162e52;--blue:#73bfff;--line:#ffffff1a}
+*{box-sizing:border-box}
+body{margin:0;width:356px;padding:19px}
+header,.tablist{display:flex;align-items:center;gap:9px}
+strong{font-size:20px;letter-spacing:-.6px}
+select,textarea,button{color:inherit;font:inherit}
+select{margin-left:auto;max-width:116px;border-radius:9px;padding:5px 8px;background:var(--paper);border:1px solid var(--line);font-size:12px}
+button{font-weight:550;cursor:pointer;background:var(--paper);border:0;border-radius:12px;padding:9px 12px}
+button:hover{filter:brightness(1.18)}
+button:disabled{opacity:.65}
+:focus-visible{outline:2px solid var(--blue)}
+.tablist{margin:19px 0 16px;background:var(--paper);border-radius:13px;gap:0;padding:4px}
+.tablist button{flex:1;font-size:13px;line-height:1.15;color:var(--muted)}
+.tablist [aria-pressed=true]{background:var(--tint);color:var(--blue);border-radius:10px}
+label,#status,a{font-size:12px;color:var(--muted)}
+textarea{display:block;width:100%;margin-top:6px;padding:10px 12px;resize:vertical;min-height:65px;max-height:145px;background:var(--paper);border:1px solid var(--line);border-radius:13px;font-size:13px;overflow-wrap:anywhere}
+#scan{width:100%;margin-top:10px;color:var(--blue);font-size:13px}
+#results{margin:7px 0;overflow:auto;max-height:114px}
+#results button{display:block;width:100%;padding:8px 10px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:450;background:none;color:var(--muted)}
+#results button:hover{background:var(--paper);color:var(--blue)}
+#send{margin:16px 0 10px;width:100%;border-radius:24px;background:#006fee;color:white;padding:11px}
+#status{min-height:36px}
+#status[data-state=sent]{color:#25cc91}
+a{display:inline-block;margin-top:8px;color:var(--blue);text-underline-offset:3px}
+@media(prefers-color-scheme:light){:root{color-scheme:light;color:#13233d;background:#f7faff;--paper:white;--line:#27385523;--muted:#526580;--blue:#0065d9;--tint:#e5f1ff}#status[data-state=sent]{color:#00774f}}

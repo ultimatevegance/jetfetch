@@ -88,6 +88,16 @@ impl Downloader {
                             )
                             .child(pair(t("status"), task.status.label().to_string()))
                             .child(pair(t("source"), task.host()))
+                            .when_some(task.video, |s, q| {
+                                s.child(pair(
+                                    t("video_name"),
+                                    format!("{} · {}", q.label(), q.extension().to_uppercase()),
+                                ))
+                            })
+                            .when(task.video.is_none(), |s| {
+                                s.child(pair(t("sources"), (task.mirrors.len() + 1).to_string()))
+                                    .child(pair(t("connections"), task.connections.to_string()))
+                            })
                             .child(pair(
                                 t("progress"),
                                 format!(
@@ -212,72 +222,125 @@ impl Downloader {
     }
 
     fn new_form(&self, p: Palette, cx: &Context<Self>) -> Div {
-        col()
-            .gap(px(15.))
-            .child(
-                col()
-                    .gap_2()
-                    .child(
-                        row().child(label(t("links"), p)).child(spacer()).child(
-                            clickable("paste", t("paste"))
-                                .gap_1()
-                                .child(icon(Icon::Clipboard, 14., p.blue))
-                                .child(text(t("paste"), 13., p.blue))
-                                .on_click(cx.listener(|app, _, w, cx| app.paste(w, cx))),
-                        ),
-                    )
-                    .child(
-                        div().bg(p.subtle).rounded(px(13.)).p_3().child(
-                            Textarea::new(&self.links)
-                                .aria_label(t("links"))
-                                .appearance(false)
-                                .h(px(89.))
-                                .text_size(px(14.)),
-                        ),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(px(14.))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .child(label(t("filename"), p))
-                            .child(field(&self.filename, t("filename"), p)),
-                    )
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .child(label("SHA-256", p))
-                            .child(field(&self.checksum, "SHA-256", p)),
-                    ),
-            )
-            .child(self.folder_picker(&self.destination, p, cx))
-            .child(
-                row().child(
-                    clickable("paused", t("later"))
+        let magnet = self.links.read(cx).value().lines().any(|s| {
+            s.trim()
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
+        });
+        let source = if let Some(meta) = &self.torrent {
+            self.torrent_form(meta, p, cx)
+        } else {
+            col()
+                .gap(px(15.))
+                .child(
+                    col()
                         .gap_2()
                         .child(
-                            center()
-                                .size(px(18.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(p.line)
-                                .bg(if self.add_paused { p.blue } else { p.subtle })
-                                .when(self.add_paused, |s| {
-                                    s.child(icon(Icon::Check, 13., rgb(0xffffff)))
-                                }),
+                            row()
+                                .child(label(t("links"), p))
+                                .child(spacer())
+                                .child(
+                                    clickable("torrent", t("bt_open"))
+                                        .mr_4()
+                                        .gap_1()
+                                        .child(icon(Icon::FileUp, 14., p.blue))
+                                        .child(text(t("bt_open"), 13., p.blue))
+                                        .on_click(
+                                            cx.listener(|app, _, w, cx| app.choose_torrent(w, cx)),
+                                        ),
+                                )
+                                .child(
+                                    clickable("paste", t("paste"))
+                                        .gap_1()
+                                        .child(icon(Icon::Clipboard, 14., p.blue))
+                                        .child(text(t("paste"), 13., p.blue))
+                                        .on_click(cx.listener(|app, _, w, cx| app.paste(w, cx))),
+                                ),
                         )
-                        .child(text(t("later"), 13., p.dim))
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.add_paused = !app.add_paused;
-                            cx.notify();
-                        })),
-                ),
+                        .child(
+                            div().bg(p.subtle).rounded(px(13.)).p_3().child(
+                                Textarea::new(&self.links)
+                                    .aria_label(t("links"))
+                                    .appearance(false)
+                                    .h(px(89.))
+                                    .text_size(px(14.)),
+                            ),
+                        ),
+                )
+                .when(!magnet, |s| {
+                    s.child(
+                        row()
+                            .gap(px(14.))
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(label(t("filename"), p))
+                                    .child(field(&self.filename, t("filename"), p)),
+                            )
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(label("SHA-256", p))
+                                    .child(field(&self.checksum, "SHA-256", p)),
+                            ),
+                    )
+                })
+        };
+        col()
+            .gap(px(13.))
+            .child(source)
+            .child(self.folder_picker(&self.destination, p, cx))
+            .when(magnet || self.torrent.is_some(), |s| {
+                s.child(text(t("bt_hint"), 12., p.muted))
+            })
+            .child(
+                row()
+                    .child(
+                        clickable("paused", t("later"))
+                            .gap_2()
+                            .child(
+                                center()
+                                    .size(px(18.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(p.line)
+                                    .bg(if self.add_paused { p.blue } else { p.subtle })
+                                    .when(self.add_paused, |s| {
+                                        s.child(icon(Icon::Check, 13., rgb(0xffffff)))
+                                    }),
+                            )
+                            .child(text(t("later"), 13., p.dim))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.add_paused = !app.add_paused;
+                                cx.notify();
+                            })),
+                    )
+                    .when(!magnet && self.torrent.is_none(), |r| {
+                        r.child(spacer()).child(
+                            clickable("mirrors", t("mirrors"))
+                                .gap_2()
+                                .child(
+                                    center()
+                                        .size(px(18.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(p.line)
+                                        .bg(if self.mirrors { p.blue } else { p.subtle })
+                                        .when(self.mirrors, |s| {
+                                            s.child(icon(Icon::Check, 13., rgb(0xffffff)))
+                                        }),
+                                )
+                                .child(text(t("mirrors"), 13., p.dim))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.mirrors = !app.mirrors;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
     }
 

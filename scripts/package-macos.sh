@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-binary=target/release/jetfetch
+binary="${1:-target/release/jetfetch}"
 if [[ ! -x $binary ]]; then
   echo "Build first with cargo build --release --locked" >&2
   exit 1
@@ -11,7 +11,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 icons="$work/JetFetch.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
-cp "$binary" "$app/Contents/MacOS/JetFetch"
+cp "$binary" "$app/Contents/MacOS/JetFetch.new"
+mv -f "$app/Contents/MacOS/JetFetch.new" "$app/Contents/MacOS/JetFetch"
 sips -s format png assets/mark.svg --out "$work/mark.png" >/dev/null
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" "$work/mark.png" --out "$icons/icon_${n}x${n}.png" >/dev/null

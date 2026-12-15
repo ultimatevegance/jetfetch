@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "JetFetch",
+  "version": "0.1.0",
+  "description": "__MSG_description__",
+  "default_locale": "en",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnLWyt2fl57exwtdl+jKFXTPTB/9bcUl1KiYIHM2f9u6D7wXMepgikAKaF33oGN2oZGnwBfKEefvMBW27rzDe4/6cksR3NPrBlAYJZ7M1tglGbENi8K90G2AbFORZ3fTcyUyVpd/iULXKy78KzBvZXdntbuMKto68Gnm5VpX9rlQAjidORpoUZJht24LF49QnMao7ZDBxWze6M2/4BKljH9p7mrPvWusqQhNu4W+8uaXCs1+trMpJ43KUQOeENtnB0zph5qDmYJltMnvrDSe5y+JlR/kj2Kd7szGI3DEQgbtf3hz+E8wZZ0VB2BCe20Q2N8yLIV2nuHbkbh/PVC00UwIDAQAB",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "contextMenus",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "action": {
+    "default_title": "JetFetch",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  }
+}

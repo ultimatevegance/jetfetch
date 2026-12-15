@@ -1,5 +1,8 @@
 mod dashboard;
 mod dialogs;
+mod media;
+mod subscriptions;
+mod swarm;
 pub mod theme;
 mod transfers;
 
@@ -63,6 +66,8 @@ fn menus(cx: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
     Dashboard,
+    Media,
+    Feeds,
     All,
     State(Status),
     Type(Category),
@@ -72,6 +77,8 @@ impl Filter {
     fn label(self) -> &'static str {
         match self {
             Self::Dashboard => t("dashboard"),
+            Self::Media => t("video_name"),
+            Self::Feeds => t("subscriptions"),
             Self::All => t("all"),
             Self::State(s) => s.label(),
             Self::Type(c) => c.label(),
@@ -79,7 +86,7 @@ impl Filter {
     }
     fn matches(self, task: &Download) -> bool {
         match self {
-            Self::Dashboard | Self::All => true,
+            Self::Dashboard | Self::Media | Self::Feeds | Self::All => true,
             Self::State(s) => task.status == s,
             Self::Type(c) => Category::of(&task.name) == c,
         }
@@ -108,16 +115,21 @@ pub struct Downloader {
     sender: Client,
     offline: Option<String>,
     filter: Filter,
+    inspected: Option<Uuid>,
     sort: Sort,
     panel: Option<Panel>,
     draft: Settings,
     destination: PathBuf,
     search: Entity<InputState>,
     links: Entity<TextareaState>,
+    media: media::Media,
+    feeds: subscriptions::Subscriptions,
     filename: Entity<InputState>,
     checksum: Entity<InputState>,
     limit: Entity<InputState>,
     add_paused: bool,
+    mirrors: bool,
+    torrent: Option<std::sync::Arc<crate::torrent::Torrent>>,
     submitting: bool,
     error: Option<String>,
     toast: Option<String>,
@@ -140,9 +152,15 @@ impl Downloader {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let links = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(4)
+                .placeholder(t("links_hint"))
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("search")));
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                app.inspect(None, cx);
                 app.filter = Filter::All;
             }
             cx.notify();
@@ -156,6 +174,52 @@ impl Downloader {
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |view, cx| {
+            let mut waiting = None;
+            loop {
+                if waiting.is_none() {
+                    waiting = cx
+                        .background_executor()
+                        .spawn(async { crate::bridge::next() })
+                        .await;
+                }
+                if view
+                    .update_in(cx, |app, window, cx| {
+                        if app.panel.is_none()
+                            && !app.submitting
+                            && let Some(item) = waiting.take()
+                        {
+                            use crate::bridge::Import;
+                            match item {
+                                Import::Direct { links } => {
+                                    app.show(Panel::New, window, cx);
+                                    app.links.update(cx, |s, cx| {
+                                        s.set_value(links.join("\n"), window, cx)
+                                    });
+                                }
+                                Import::Local { path } => {
+                                    app.show(Panel::New, window, cx);
+                                    app.load_torrent(path, window, cx);
+                                }
+                                Import::Video { url } => {
+                                    app.select(Filter::Media, window, cx);
+                                    app.media
+                                        .input
+                                        .update(cx, |s, cx| s.set_value(url, window, cx));
+                                }
+                            }
+                            window.activate_window();
+                            cx.activate(true);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
@@ -178,7 +242,10 @@ impl Downloader {
             }
         })
         .detach();
+        cx.subscribe(&links, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         let draft = library.settings.clone();
+        let media = media::Media::new(draft.directory.clone(), window, cx);
         Self {
             focus,
             modal_focus: cx.focus_handle(),
@@ -186,20 +253,21 @@ impl Downloader {
             sender,
             offline: None,
             filter: Filter::Dashboard,
+            inspected: None,
             sort: Sort::Recent,
             panel: None,
             destination: draft.directory.clone(),
             draft,
             search,
-            links: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .rows(4)
-                    .placeholder(t("links_hint"))
-            }),
+            links,
+            media,
+            feeds: subscriptions::Subscriptions::new(window, cx),
             filename: cx.new(|cx| InputState::new(window, cx).placeholder(t("name_hint"))),
             checksum: cx.new(|cx| InputState::new(window, cx).placeholder(t("hash_hint"))),
             limit: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
             add_paused: false,
+            mirrors: false,
+            torrent: None,
             submitting: false,
             error: None,
             toast: None,
@@ -221,6 +289,9 @@ impl Downloader {
                     menus(cx);
                     for (field, key) in [
                         (&self.search, "search"),
+                        (&self.media.input, "video_hint"),
+                        (&self.feeds.input, "feed_hint"),
+                        (&self.feeds.search, "feed_search"),
                         (&self.filename, "name_hint"),
                         (&self.checksum, "hash_hint"),
                     ] {
@@ -233,6 +304,11 @@ impl Downloader {
                     || self.library.settings.glass != next.settings.glass
                 {
                     self.appearance(&next.settings, window, cx);
+                }
+                if self.library.settings.directory != next.settings.directory
+                    && self.media.directory == self.library.settings.directory
+                {
+                    self.media.directory = next.settings.directory.clone();
                 }
                 self.library = next;
             }
@@ -247,6 +323,7 @@ impl Downloader {
             }
             Event::Added(count) => {
                 self.panel = None;
+                self.torrent = None;
                 self.submitting = false;
                 self.select(Filter::All, window, cx);
                 self.message(format!("{} · {count}", t("added")), cx);
@@ -290,14 +367,33 @@ impl Downloader {
     }
 
     fn select(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        self.inspect(None, cx);
         self.filter = filter;
         self.highlight = None;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        self.focus.focus(window, cx);
+        if filter == Filter::Feeds && self.feeds.unloaded() {
+            self.load_feed(crate::feeds::BUILTINS[0].1.into(), cx);
+        }
+        if filter == Filter::Media {
+            self.media.input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
     fn show(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if let Panel::Details(id) = panel
+            && self
+                .library
+                .tasks
+                .iter()
+                .any(|d| d.id == id && d.peer.is_some())
+        {
+            self.inspect(Some(id), cx);
+            self.focus.focus(window, cx);
+            return;
+        }
         self.panel = Some(panel);
         self.error = None;
         self.toast = None;
@@ -306,6 +402,8 @@ impl Downloader {
             Panel::New => {
                 self.destination = self.library.settings.directory.clone();
                 self.add_paused = false;
+                self.mirrors = false;
+                self.torrent = None;
                 self.links.update(cx, |s, cx| {
                     s.set_value("", window, cx);
                     s.focus(window, cx);
@@ -345,7 +443,7 @@ impl Downloader {
                 .map(str::trim)
                 .filter(|s| {
                     let s = s.to_ascii_lowercase();
-                    ["https://", "http://", "ftp://"]
+                    ["https://", "http://", "ftp://", "magnet:?"]
                         .iter()
                         .any(|prefix| s.starts_with(prefix))
                 })
@@ -374,15 +472,33 @@ impl Downloader {
         }
         self.error = None;
         match self.panel {
+            None if self.filter == Filter::Media => {
+                if self.media.preview.is_some() {
+                    self.add_media(cx);
+                } else {
+                    self.analyze(cx);
+                }
+            }
             Some(Panel::New) => {
                 self.submitting = true;
                 self.send(
                     Command::Add(Batch {
                         links: self.links.read(cx).value().to_string(),
-                        name: self.filename.read(cx).value().to_string(),
-                        checksum: self.checksum.read(cx).value().to_string(),
+                        name: if self.torrent.is_some() {
+                            String::new()
+                        } else {
+                            self.filename.read(cx).value().to_string()
+                        },
+                        checksum: if self.torrent.is_some() {
+                            String::new()
+                        } else {
+                            self.checksum.read(cx).value().to_string()
+                        },
                         directory: self.destination.clone(),
                         paused: self.add_paused,
+                        mirrors: self.mirrors,
+                        torrent: self.torrent.clone(),
+                        video: None,
                     }),
                     cx,
                 );
@@ -398,12 +514,63 @@ impl Downloader {
                 }
             }
             Some(Panel::Remove(id)) => {
+                self.inspect(None, cx);
                 self.send(Command::Remove(id), cx);
                 self.close(window, cx);
             }
             _ => (),
         }
         cx.notify();
+    }
+
+    fn inspect(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
+        if self.inspected != id {
+            self.inspected = id;
+            self.send(Command::Inspect(id), cx);
+            cx.notify();
+        }
+    }
+
+    fn load_torrent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::torrent::Torrent::read(&path) });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, move |app, w, cx| {
+                if app.panel != Some(Panel::New) {
+                    return;
+                }
+                match result {
+                    Ok(meta) => {
+                        app.torrent = Some(meta.into());
+                        app.error = None;
+                        app.mirrors = false;
+                        app.modal_focus.focus(w, cx);
+                    }
+                    Err(error) => app.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose_torrent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t("bt_open").into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = reply.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = view.update_in(cx, |app, w, cx| app.load_torrent(path, w, cx));
+            }
+        })
+        .detach();
     }
 
     fn choose_directory(&mut self, cx: &mut Context<Self>) {
@@ -424,7 +591,9 @@ impl Downloader {
                     Ok(Ok(Some(paths))) if !paths.is_empty() => {
                         if panel == Some(Panel::New) {
                             app.destination = paths[0].clone();
-                        } else {
+                        } else if panel.is_none() && app.filter == Filter::Media {
+                            app.media.directory = paths[0].clone();
+                        } else if panel == Some(Panel::Settings) {
                             app.draft.directory = paths[0].clone();
                         }
                     }
@@ -468,7 +637,12 @@ impl Render for Downloader {
             }))
             .on_action(cx.listener(|app, _: &Find, w, cx| {
                 if app.panel.is_none() {
-                    app.search.update(cx, |s, cx| s.focus(w, cx));
+                    let input = match app.filter {
+                        Filter::Media => &app.media.input,
+                        Filter::Feeds => &app.feeds.search,
+                        _ => &app.search,
+                    };
+                    input.update(cx, |s, cx| s.focus(w, cx));
                 }
             }))
             .on_action(cx.listener(|app, _: &Confirm, w, cx| app.confirm(w, cx)))

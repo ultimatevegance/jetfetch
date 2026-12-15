@@ -1,0 +1,62 @@
+{
+  "description": {
+    "message": "Review a link, media stream or video page in the JetFetch desktop download manager."
+  },
+  "link": {
+    "message": "Send link to JetFetch"
+  },
+  "media": {
+    "message": "Open media in JetFetch"
+  },
+  "page": {
+    "message": "Analyze this page in JetFetch"
+  },
+  "auto": {
+    "message": "System"
+  },
+  "video": {
+    "message": "Video & audio"
+  },
+  "direct": {
+    "message": "File links"
+  },
+  "pageLabel": {
+    "message": "Video page or stream URL"
+  },
+  "linksLabel": {
+    "message": "File or magnet links, one per line"
+  },
+  "scan": {
+    "message": "Find media on this tab"
+  },
+  "send": {
+    "message": "Send to JetFetch"
+  },
+  "invalid": {
+    "message": "Check the link type and number of links."
+  },
+  "sent": {
+    "message": "Sent. Review and confirm in JetFetch."
+  },
+  "notice": {
+    "message": "Review in the desktop app before downloading. Only save media you have permission to download."
+  },
+  "rejected": {
+    "message": "JetFetch could not accept this request."
+  },
+  "setup": {
+    "message": "Desktop connection unavailable. Check the native host setup guide below."
+  },
+  "guide": {
+    "message": "Desktop connection guide"
+  },
+  "choose": {
+    "message": "Choose a source above, then send it to JetFetch."
+  },
+  "empty": {
+    "message": "No direct media links found. Try playing the media, or send the page URL."
+  },
+  "unavailable": {
+    "message": "Chrome cannot scan this tab. Try a normal web page."
+  }
+}

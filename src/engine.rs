@@ -31,6 +31,10 @@ pub struct Progress {
     pub completed_length: String,
     pub download_speed: String,
     pub error_code: Option<String>,
+    pub upload_speed: Option<String>,
+    pub upload_length: Option<String>,
+    pub bitfield: Option<String>,
+    pub connections: Option<String>,
 }
 
 impl Progress {
@@ -72,6 +76,7 @@ fn binary() -> PathBuf {
 impl Engine {
     pub fn launch(settings: &Settings) -> Result<Self> {
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+        let peer_port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
         let secret = Uuid::new_v4().simple().to_string();
         let mut config = NamedTempFile::new()?;
         writeln!(config, "rpc-secret={secret}")?;
@@ -87,6 +92,12 @@ impl Engine {
             .arg(format!("--conf-path={}", config.path().display()))
             .arg(format!("--rpc-listen-port={port}"))
             .arg(format!("--stop-with-process={}", std::process::id()))
+            .arg(format!("--listen-port={peer_port}"))
+            .arg(format!("--dht-listen-port={peer_port}"))
+            .arg(format!(
+                "--dht-file-path={}",
+                config.path().with_extension("dht").display()
+            ))
             .args([
                 "--enable-rpc=true",
                 "--rpc-listen-all=false",
@@ -94,7 +105,16 @@ impl Engine {
                 "--no-netrc=true",
                 "--follow-metalink=false",
                 "--follow-torrent=false",
-                "--enable-dht=false",
+                if cfg!(test) {
+                    "--enable-dht=false"
+                } else {
+                    "--enable-dht=true"
+                },
+                "--seed-time=0",
+                "--bt-enable-lpd=false",
+                "--enable-peer-exchange=true",
+                "--rpc-max-request-size=12M",
+                "--rpc-save-upload-metadata=false",
                 "--enable-dht6=false",
                 "--file-allocation=none",
                 "--auto-file-renaming=false",
@@ -174,11 +194,43 @@ impl Engine {
             return Ok(gid.clone());
         }
         ensure!(task.directory.is_dir(), t("directory_lost"));
-        for path in [task.part(), task.control()] {
-            ensure!(
-                !path.is_symlink() && (!path.try_exists()? || path.is_file()),
-                t("unsafe_path")
-            );
+        if task.peer.is_none() {
+            for path in [task.part(), task.control()] {
+                ensure!(
+                    !path.is_symlink() && (!path.try_exists()? || path.is_file()),
+                    t("unsafe_path")
+                );
+            }
+        }
+        if let Some(peer) = &task.peer {
+            let stage = task.part();
+            if !stage.exists() {
+                fs::create_dir(&stage)?;
+            }
+            ensure!(stage.is_dir() && !stage.is_symlink(), t("unsafe_path"));
+            let dir = stage.join(if peer.ready { "payload" } else { "meta" });
+            ensure!(!dir.is_symlink(), t("unsafe_path"));
+            fs::create_dir_all(&dir)?;
+            let mut opts =
+                json!({"dir":dir,"seed-time":"0","check-integrity":"true","continue":"true"});
+            let response = if peer.ready {
+                let meta = crate::torrent::Torrent::checked(task)?;
+                if !peer.selected.is_empty() {
+                    opts["select-file"] = json!(
+                        peer.selected
+                            .iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                }
+                self.call("addTorrent", vec![json!(meta.encoded()), json!([]), opts])?
+            } else {
+                opts["bt-metadata-only"] = json!("true");
+                opts["bt-save-metadata"] = json!("true");
+                self.call("addUri", vec![json!([task.url]), opts])?
+            };
+            return response.as_str().map(str::to_owned).context(t("no_id"));
         }
         // Without a control file, sparse segments must not be mistaken for a
         // contiguous prefix. Start over with this job's private staging file.
@@ -196,7 +248,10 @@ impl Engine {
         if let Some(checksum) = &task.sha256 {
             options["checksum"] = json!(format!("sha-256={checksum}"));
         }
-        self.call("addUri", vec![json!([task.url]), options])?
+        let sources = std::iter::once(&task.url)
+            .chain(&task.mirrors)
+            .collect::<Vec<_>>();
+        self.call("addUri", vec![json!(sources), options])?
             .as_str()
             .map(str::to_owned)
             .context(t("no_id"))
@@ -215,7 +270,7 @@ impl Engine {
     pub fn poll(&self, ids: &[String]) -> Result<Vec<Progress>> {
         let calls: Vec<_> = ids.iter().map(|id| json!({
             "methodName":"aria2.tellStatus",
-            "params":[self.token, id, ["status","totalLength","completedLength","downloadSpeed","errorCode"]]
+            "params":[self.token, id, ["status","totalLength","completedLength","downloadSpeed","errorCode","connections","uploadSpeed","uploadLength","bitfield"]]
         })).collect();
         let data = self.request("system.multicall", json!([calls]))?;
         let entries = data.as_array().context(t("invalid_status"))?;
@@ -224,6 +279,21 @@ impl Engine {
             .iter()
             .map(|entry| Ok(serde_json::from_value(entry[0].clone())?))
             .collect()
+    }
+
+    pub fn inspect(&self, gid: &str, count: usize) -> Result<crate::torrent::LivePeers> {
+        let data = self.request(
+            "system.multicall",
+            json!([[
+                {"methodName":"aria2.getPeers","params":[self.token,gid]},
+                {"methodName":"aria2.getFiles","params":[self.token,gid]}
+            ]]),
+        )?;
+        Ok(crate::torrent::LivePeers::from_rpc(
+            count,
+            &data[0][0],
+            &data[1][0],
+        ))
     }
 
     pub fn stopped(&mut self) -> bool {

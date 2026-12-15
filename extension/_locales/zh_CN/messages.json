@@ -1,0 +1,62 @@
+{
+  "description": {
+    "message": "将链接、媒体流或视频网页交给 JetFetch 桌面下载器确认。"
+  },
+  "link": {
+    "message": "使用 JetFetch 下载链接"
+  },
+  "media": {
+    "message": "用 JetFetch 打开媒体"
+  },
+  "page": {
+    "message": "用 JetFetch 分析当前页"
+  },
+  "auto": {
+    "message": "跟随系统"
+  },
+  "video": {
+    "message": "视频与音频"
+  },
+  "direct": {
+    "message": "文件链接"
+  },
+  "pageLabel": {
+    "message": "视频网页或媒体链接"
+  },
+  "linksLabel": {
+    "message": "文件或磁力链接，每行一个"
+  },
+  "scan": {
+    "message": "扫描当前页面的媒体"
+  },
+  "send": {
+    "message": "发送到 JetFetch"
+  },
+  "invalid": {
+    "message": "请检查链接类型和数量。"
+  },
+  "sent": {
+    "message": "已发送，请在 JetFetch 中确认。"
+  },
+  "notice": {
+    "message": "下载前须在桌面端确认。请仅保存有权下载的媒体。"
+  },
+  "rejected": {
+    "message": "JetFetch 未能接受此请求。"
+  },
+  "setup": {
+    "message": "无法连接桌面端。请查看下方的连接设置指南。"
+  },
+  "guide": {
+    "message": "桌面连接指南"
+  },
+  "choose": {
+    "message": "先选择一个媒体来源，再发送到 JetFetch。"
+  },
+  "empty": {
+    "message": "没发现媒体链接。请尝试播放后再扫描，或发送网页链接。"
+  },
+  "unavailable": {
+    "message": "Chrome 无法扫描当前标签，请打开普通网页。"
+  }
+}

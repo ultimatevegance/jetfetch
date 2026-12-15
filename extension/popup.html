@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>JetFetch</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icons/48.png" width="31" height="31" alt="">
+    <strong>JetFetch</strong>
+    <select id="language" aria-label="Language">
+      <option value="auto" data-i="auto"></option>
+      <option value="en">English</option>
+      <option value="zh_CN">简体中文</option>
+      <option value="zh_TW">繁體中文</option>
+    </select>
+  </header>
+  <main>
+    <div class="tablist" role="group">
+      <button id="video" aria-pressed="true" data-i="video"></button>
+      <button id="direct" aria-pressed="false" data-i="direct"></button>
+    </div>
+    <label for="input" id="label"></label>
+    <textarea id="input" spellcheck="false" rows="3"></textarea>
+    <div id="media-panel">
+      <button id="scan" data-i="scan"></button>
+      <div id="results" hidden></div>
+    </div>
+    <button id="send" data-i="send"></button>
+    <div role="status" id="status"></div>
+    <a data-i="guide" href="https://github.com/ultimatevegance/jetfetch#chrome" target="_blank" rel="noreferrer"></a>
+  </main>
+</body>
+</html>
