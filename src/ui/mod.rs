@@ -112,6 +112,7 @@ pub struct Downloader {
     focus: FocusHandle,
     modal_focus: FocusHandle,
     library: Library,
+    index: transfers::TransferIndex,
     sender: Client,
     offline: Option<String>,
     filter: Filter,
@@ -205,6 +206,7 @@ impl Downloader {
                                     app.load_torrent(path, window, cx);
                                 }
                                 Import::Video { url } => {
+                                    app.media.set_playlist(false);
                                     app.select(Filter::Media, window, cx);
                                     app.media
                                         .input
@@ -249,6 +251,7 @@ impl Downloader {
         Self {
             focus,
             modal_focus: cx.focus_handle(),
+            index: transfers::TransferIndex::new(&library.tasks),
             library,
             sender,
             offline: None,
@@ -310,7 +313,13 @@ impl Downloader {
                 {
                     self.media.directory = next.settings.directory.clone();
                 }
+                self.index = transfers::TransferIndex::new(&next.tasks);
                 self.library = next;
+            }
+            Event::Progress(updates) => {
+                if self.library.apply_progress(updates) && self.sort == Sort::Size {
+                    self.index.invalidate_sizes();
+                }
             }
             Event::Engine(error) => self.offline = error,
             Event::Error(error) => {
@@ -375,6 +384,7 @@ impl Downloader {
             self.load_feed(crate::feeds::BUILTINS[0].1.into(), cx);
         }
         if filter == Filter::Media {
+            self.check_tools(cx);
             self.media.input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             self.focus.focus(window, cx);
@@ -499,6 +509,8 @@ impl Downloader {
                         mirrors: self.mirrors,
                         torrent: self.torrent.clone(),
                         video: None,
+                        clips: Vec::new(),
+                        captions: None,
                     }),
                     cx,
                 );
@@ -551,6 +563,26 @@ impl Downloader {
                     Err(error) => app.error = Some(format!("{error:#}")),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn connect_chrome(&mut self, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async { crate::bridge::register_chrome() });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, move |app, cx| {
+                app.message(
+                    if result.is_ok() {
+                        t("chrome_ready")
+                    } else {
+                        t("chrome_failed")
+                    },
+                    cx,
+                );
             });
         })
         .detach();

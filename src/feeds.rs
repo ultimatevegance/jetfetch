@@ -51,7 +51,14 @@ fn request(url: &Url, max: u64) -> Result<Vec<u8>> {
     let agent: ureq::Agent = config.build().into();
     let mut result = agent
         .get(url.as_str())
-        .header("User-Agent", "JetFetch/0.1 (RSS + BitTorrent)")
+        .header(
+            "User-Agent",
+            concat!(
+                "JetFetch/",
+                env!("CARGO_PKG_VERSION"),
+                " (RSS + BitTorrent)"
+            ),
+        )
         .call()
         .map_err(|_| anyhow::anyhow!(t("feed_network")))?;
     result

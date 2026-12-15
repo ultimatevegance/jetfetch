@@ -1,13 +1,103 @@
 use super::*;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
-impl Downloader {
-    pub(super) fn sidebar(&self, p: Palette, compact: bool, cx: &Context<Self>) -> Div {
+struct Visible {
+    filter: Filter,
+    sort: Sort,
+    query: String,
+    rows: Rc<Vec<usize>>,
+}
+
+pub(super) struct TransferIndex {
+    totals: [usize; 7],
+    counts: [usize; 5],
+    fields: OnceCell<Vec<(String, String)>>,
+    visible: RefCell<Option<Visible>>,
+}
+impl TransferIndex {
+    pub fn new(tasks: &[Download]) -> Self {
         let mut totals = [0; 7];
         let mut counts = [0; 5];
-        for item in &self.library.tasks {
+        for item in tasks {
             counts[item.status as usize] += 1;
             totals[Category::of(&item.name) as usize] += 1;
         }
+        Self {
+            totals,
+            counts,
+            fields: OnceCell::new(),
+            visible: RefCell::new(None),
+        }
+    }
+
+    pub fn invalidate_sizes(&mut self) {
+        self.visible.take();
+    }
+
+    // Only a query, a sort change, or a queue mutation invalidates the row
+    // order. A network tick does not parse every URL in the library again.
+    fn visible(
+        &self,
+        tasks: &[Download],
+        filter: Filter,
+        sort: Sort,
+        query: String,
+    ) -> Rc<Vec<usize>> {
+        if let Some(cached) = &*self.visible.borrow()
+            && cached.filter == filter
+            && cached.sort == sort
+            && cached.query == query
+        {
+            return cached.rows.clone();
+        }
+        let fields = || {
+            self.fields.get_or_init(|| {
+                tasks
+                    .iter()
+                    .map(|d| (d.name.to_lowercase(), d.host().to_lowercase()))
+                    .collect()
+            })
+        };
+        let mut indices: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, item)| {
+                if !filter.matches(item) {
+                    return None;
+                }
+                if !query.is_empty() {
+                    let (name, host) = &fields()[i];
+                    if !name.contains(&query) && !host.contains(&query) {
+                        return None;
+                    }
+                }
+                Some(i)
+            })
+            .collect();
+        match sort {
+            Sort::Recent => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].created)),
+            Sort::Size => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].total)),
+            Sort::Name => indices.sort_by_key(|&i| &fields()[i].0),
+        }
+        let rows = Rc::new(indices);
+        *self.visible.borrow_mut() = Some(Visible {
+            filter,
+            sort,
+            query,
+            rows: rows.clone(),
+        });
+        rows
+    }
+}
+
+impl Downloader {
+    pub(super) fn sidebar(&self, p: Palette, compact: bool, cx: &Context<Self>) -> Div {
+        let totals = &self.index.totals;
+        let counts = &self.index.counts;
         let item = |index: usize, filter: Filter, glyph: Icon, color: Rgba, n: usize| {
             let selected = filter == self.filter && self.inspected.is_none();
             let fg = if selected { p.blue } else { p.dim };
@@ -16,20 +106,29 @@ impl Downloader {
                 .justify_start()
                 .h(px(30.))
                 .px(px(12.))
-                .gap(px(11.))
+                .gap(px(if n >= 1000 { 7. } else { 11. }))
                 .rounded(px(11.))
                 .when(selected, |s| s.bg(p.tint))
                 .when(!selected, |s| s.hover(move |s| s.bg(p.hover)))
                 .child(icon(glyph, 17., if selected { p.blue } else { color }))
-                .child(text(filter.label(), 13.5, fg).font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                }))
+                .child(
+                    text(filter.label(), 13.5, fg)
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        }),
+                )
                 .child(spacer())
                 .when(n > 0, |s| {
                     s.child(text(
-                        n.to_string(),
+                        if n >= 10_000 {
+                            format!("{}k", n / 1000)
+                        } else {
+                            n.to_string()
+                        },
                         12.,
                         if selected { fg } else { p.muted },
                     ))
@@ -301,25 +400,10 @@ impl Downloader {
     fn transfers(&self, p: Palette, compact: bool, cx: &Context<Self>) -> Div {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let tasks = &self.library.tasks;
-        let mut indices: Vec<_> = tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                self.filter.matches(item)
-                    && (query.is_empty()
-                        || item.name.to_lowercase().contains(&query)
-                        || item.host().to_lowercase().contains(&query))
-            })
-            .map(|(i, _)| i)
-            .rev()
-            .collect();
-        match self.sort {
-            Sort::Recent => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].created)),
-            Sort::Size => indices.sort_by_key(|&i| std::cmp::Reverse(tasks[i].total)),
-            Sort::Name => indices.sort_by_cached_key(|&i| tasks[i].name.to_lowercase()),
-        }
+        let no_search = query.is_empty();
+        let indices = self.index.visible(tasks, self.filter, self.sort, query);
         if indices.is_empty() {
-            let empty = tasks.is_empty() && query.is_empty();
+            let empty = tasks.is_empty() && no_search;
             return col()
                 .flex_1()
                 .items_center()
@@ -432,13 +516,15 @@ impl Downloader {
                     )
                     .child(text(format!("·  {}", indices.len()), 13., p.muted))
                     .child(spacer())
-                    .when(tasks.iter().any(|item| item.status.pending()), |s| {
-                        s.child(bulk(t("pause_all"), Icon::Pause, true))
-                    })
                     .when(
-                        tasks.iter().any(|item| item.status == Status::Paused),
-                        |s| s.child(bulk(t("resume_all"), Icon::Play, false)),
-                    ),
+                        self.index.counts[Status::Active as usize]
+                            + self.index.counts[Status::Queued as usize]
+                            > 0,
+                        |s| s.child(bulk(t("pause_all"), Icon::Pause, true)),
+                    )
+                    .when(self.index.counts[Status::Paused as usize] > 0, |s| {
+                        s.child(bulk(t("resume_all"), Icon::Play, false))
+                    }),
             )
             .child(
                 uniform_list("transfers", indices.len(), move |range, _, cx| {

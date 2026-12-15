@@ -28,6 +28,7 @@ pub enum Command {
 
 pub enum Event {
     Snapshot(Library),
+    Progress(Vec<(usize, crate::model::Download)>),
     Engine(Option<String>),
     Added(usize),
     Saved,
@@ -64,7 +65,9 @@ impl Worker {
                 videos: HashMap::new(),
             };
             worker.connect();
-            worker.refresh(true);
+            if worker.library.tasks.iter().any(|t| t.status.pending()) {
+                worker.refresh(true);
+            }
             loop {
                 let busy = worker.library.tasks.iter().any(|t| t.status.pending());
                 let period = if busy {
@@ -428,6 +431,20 @@ impl Worker {
                 Err(e) => self.emit(Event::Error(format!("{e:#}"))),
             }
         }
-        self.emit(Event::Snapshot(self.library.clone()));
+        if dirty {
+            self.emit(Event::Snapshot(self.library.clone()));
+        } else {
+            let updates = self
+                .library
+                .tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.status == Status::Active)
+                .map(|(i, item)| (i, item.clone()))
+                .collect::<Vec<_>>();
+            if !updates.is_empty() {
+                self.emit(Event::Progress(updates));
+            }
+        }
     }
 }

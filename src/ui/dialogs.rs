@@ -94,6 +94,9 @@ impl Downloader {
                                     format!("{} · {}", q.label(), q.extension().to_uppercase()),
                                 ))
                             })
+                            .when_some(task.captions.clone(), |s, code| {
+                                s.child(pair(t("subtitles"), code))
+                            })
                             .when(task.video.is_none(), |s| {
                                 s.child(pair(t("sources"), (task.mirrors.len() + 1).to_string()))
                                     .child(pair(t("connections"), task.connections.to_string()))
@@ -450,5 +453,48 @@ impl Downloader {
                     .child(text(t("limit_hint"), 12., p.muted)),
             ))
             .child(self.folder_picker(&self.draft.directory, p, cx))
+            .child(
+                row()
+                    .gap_2()
+                    .child(label("Chrome", p))
+                    .child(spacer())
+                    .child(
+                        clickable("chrome-help", t("chrome_get"))
+                            .gap_1()
+                            .child(text(t("chrome_get"), 12., p.blue))
+                            .child(icon(Icon::ExternalLink, 13., p.blue))
+                            .on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/ultimatevegance/jetfetch#chrome")
+                            }),
+                    )
+                    .child(
+                        segment("chrome-host", t("chrome_connect"), true, p).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.connect_chrome(cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .child(text(
+                        concat!("JetFetch  ", env!("CARGO_PKG_VERSION")),
+                        12.,
+                        p.muted,
+                    ))
+                    .child(spacer())
+                    .child(
+                        clickable("version", t("version_link"))
+                            .gap_1()
+                            .child(text(t("version_link"), 12., p.blue))
+                            .child(icon(Icon::ExternalLink, 13., p.blue))
+                            .on_click(|_, _, cx| {
+                                cx.open_url(
+                                    "https://github.com/ultimatevegance/jetfetch/releases/latest",
+                                )
+                            }),
+                    ),
+            )
     }
 }

@@ -16,6 +16,108 @@ use uuid::Uuid;
 
 const ORIGIN: &str = "chrome-extension://niahaeammkelemlpjaebbjiimpidhkno/";
 const MAX: usize = 64 * 1024;
+const HOST: &str = "app.jetfetch.bridge";
+
+fn host_path() -> Result<PathBuf> {
+    let base = directories::BaseDirs::new().context(crate::i18n::t("no_home"))?;
+    #[cfg(target_os = "macos")]
+    let dir = base
+        .home_dir()
+        .join("Library/Application Support/Google/Chrome");
+    #[cfg(target_os = "windows")]
+    let dir = base.data_local_dir().join("JetFetch");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let dir = base.config_dir().join("google-chrome");
+    Ok(dir
+        .join("NativeMessagingHosts")
+        .join(format!("{HOST}.json")))
+}
+
+fn write_host(path: &Path, exe: &Path) -> Result<()> {
+    let folder = path.parent().context("Missing manifest directory")?;
+    ensure!(
+        !path.is_symlink() && exe.is_absolute() && exe.is_file(),
+        "Invalid native host path"
+    );
+    if path.exists() {
+        let old: serde_json::Value =
+            serde_json::from_reader(fs::File::open(path)?.take(MAX as u64))?;
+        ensure!(old["name"] == HOST, "Another native host uses this path");
+    }
+    fs::create_dir_all(folder)?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer_pretty(
+        &mut temp,
+        &serde_json::json!({
+            "name":HOST,"description":"JetFetch desktop bridge","type":"stdio","path":exe,"allowed_origins":[ORIGIN]
+        }),
+    )?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+pub fn register_chrome() -> Result<()> {
+    let path = host_path()?;
+    let executable = env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    ensure!(
+        !executable
+            .components()
+            .any(|v| v.as_os_str() == "AppTranslocation"),
+        "Move JetFetch to Applications first"
+    );
+    write_host(&path, &executable)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = env::var_os("SystemRoot").context("Missing Windows directory")?;
+        let registry = PathBuf::from(root).join("System32/reg.exe");
+        let status = Command::new(registry)
+            .args([
+                "add",
+                &format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{HOST}"),
+                "/ve",
+                "/t",
+                "REG_SZ",
+                "/d",
+            ])
+            .arg(path)
+            .arg("/f")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        ensure!(status.success(), "Could not register Chrome host");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn opened(urls: Vec<String>) {
+    let Ok(root) = Store::location() else {
+        return;
+    };
+    for raw in urls.into_iter().take(100) {
+        let Ok(url) = url::Url::parse(&raw) else {
+            continue;
+        };
+        let request = match url.scheme() {
+            "magnet" => Import::Direct { links: vec![raw] },
+            "file" => {
+                let Ok(path) = url.to_file_path() else {
+                    continue;
+                };
+                Import::Local { path }
+            }
+            _ => continue,
+        };
+        if request.validate(true).is_ok() {
+            let _ = enqueue(&root, &request);
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
@@ -144,7 +246,7 @@ fn native(root: &Path) -> Result<()> {
 }
 
 pub fn startup(root: &Path) -> Result<bool> {
-    if let Some(arg) = env::args().nth(1)
+    if let Some(arg) = env::args_os().nth(1).and_then(|s| s.into_string().ok())
         && arg.starts_with("chrome-extension://")
     {
         let ok = arg == ORIGIN && native(root).is_ok();
@@ -210,4 +312,18 @@ fn native_protocol_accepts_public_links_only() {
         assert!(read_message(wire(raw).as_slice()).is_err());
     }
     assert!(read_message(&u32::MAX.to_ne_bytes()[..]).is_err());
+}
+
+#[test]
+fn registered_host_is_scoped_and_does_not_replace_other_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host.json");
+    let executable = env::current_exe().unwrap();
+    write_host(&path, &executable).unwrap();
+    let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(read()["allowed_origins"], serde_json::json!([ORIGIN]));
+    assert_eq!(read()["path"], serde_json::json!(executable));
+    fs::write(&path, br#"{"name":"other"}"#).unwrap();
+    assert!(write_host(&path, &executable).is_err());
+    assert_eq!(read()["name"], "other");
 }

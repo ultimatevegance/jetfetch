@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::ErrorKind,
+    io::{BufWriter, ErrorKind, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -137,6 +137,8 @@ pub struct Download {
     pub peer: Option<PeerTask>,
     #[serde(default)]
     pub video: Option<crate::video::Quality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<String>,
     #[serde(skip)]
     pub upload: u64,
     #[serde(skip)]
@@ -365,9 +367,25 @@ pub struct Batch {
     pub mirrors: bool,
     pub torrent: Option<std::sync::Arc<Torrent>>,
     pub video: Option<crate::video::Quality>,
+    pub captions: Option<String>,
+    pub clips: Vec<crate::video::Clip>,
 }
 
 impl Library {
+    // The worker sends a full snapshot after any structural change. Between
+    // snapshots each progress packet contains at most the current active set.
+    pub fn apply_progress(&mut self, updates: Vec<(usize, Download)>) -> bool {
+        let mut sizes_changed = false;
+        for (i, item) in updates {
+            if let Some(current) = self.tasks.get_mut(i)
+                && current.id == item.id
+            {
+                sizes_changed |= current.total != item.total;
+                *current = item;
+            }
+        }
+        sizes_changed
+    }
     pub fn history(&self, days: usize) -> Vec<(String, Daily)> {
         let mut day = today();
         let mut result = Vec::with_capacity(days);
@@ -403,8 +421,27 @@ impl Library {
     pub fn prepare(&self, batch: Batch) -> Result<Vec<Download>> {
         let local = batch.torrent.as_ref();
         let source = local.map(|meta| format!("magnet:?xt=urn:btih:{}", meta.hash));
+        let list = !batch.clips.is_empty();
+        if list {
+            ensure!(
+                batch.video.is_some()
+                    && batch.clips.len() <= 50
+                    && local.is_none()
+                    && batch.links.is_empty(),
+                t("not_playlist")
+            );
+        }
+        let playlist = list.then(|| {
+            batch
+                .clips
+                .iter()
+                .map(|c| c.url.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         let lines: Vec<_> = source
             .as_deref()
+            .or(playlist.as_deref())
             .unwrap_or(&batch.links)
             .lines()
             .map(str::trim)
@@ -415,14 +452,24 @@ impl Library {
         let name = batch.name.trim();
         if let Some(q) = batch.video {
             ensure!(
-                lines.len() == 1
+                (lines.len() == 1 || list && lines.len() == batch.clips.len())
                     && local.is_none()
                     && !batch.mirrors
                     && batch.checksum.is_empty()
-                    && name.ends_with(&format!(".{}", q.extension())),
+                    && (list || name.ends_with(&format!(".{}", q.extension()))),
                 t("video_url")
             );
-            crate::video::web_url(lines[0])?;
+            for line in &lines {
+                crate::video::web_url(line)?;
+            }
+        }
+        if let Some(code) = &batch.captions {
+            ensure!(
+                crate::video::caption_code(code)
+                    && batch.video.is_some_and(|q| q.extension() == "mp4")
+                    && !list,
+                t("subtitle_invalid")
+            );
         }
         let checksum = batch.checksum.trim().to_ascii_lowercase();
         ensure!(
@@ -464,7 +511,9 @@ impl Library {
                 t("duplicate")
             );
             let mut peer = None;
-            let mut display = None;
+            let mut display = batch
+                .video
+                .and_then(|q| batch.clips.get(i).map(|clip| q.filename(&clip.title)));
             if url.scheme() == "magnet" {
                 ensure!(!batch.mirrors, t("bad_mirror"));
                 ensure!(name.is_empty() && checksum.is_empty(), t("bt_name"));
@@ -508,6 +557,7 @@ impl Library {
                 mirrors: Vec::new(),
                 peer,
                 video: batch.video,
+                captions: batch.captions.clone(),
                 upload: 0,
                 connections: 0,
                 name: available_name(&batch.directory, filename, &mut reserved)?,
@@ -560,8 +610,8 @@ impl Store {
         let lock = File::create(dir.join("app.lock"))?;
         lock.try_lock().context(t("locked"))?;
         let file = dir.join("library.json");
-        let mut library: Library = match File::open(&file) {
-            Ok(input) => serde_json::from_reader(input).context(t("corrupt"))?,
+        let mut library: Library = match fs::read(&file) {
+            Ok(input) => serde_json::from_slice(&input).context(t("corrupt"))?,
             Err(e) if e.kind() == ErrorKind::NotFound => Library::default(),
             Err(e) => return Err(e.into()),
         };
@@ -597,11 +647,12 @@ impl Store {
             if item.status == Status::Active {
                 item.status = Status::Queued;
             }
-            if item.status == Status::Complete && item.video.is_none() {
-                // Recovery after a quit between saving completion and unlinking the staging file.
-                if item.peer.is_none() && item.path().is_file() {
-                    let _ = fs::remove_file(item.part());
-                }
+            if let Some(code) = &item.captions {
+                ensure!(
+                    crate::video::caption_code(code)
+                        && item.video.is_some_and(|q| q.extension() == "mp4"),
+                    t("subtitle_invalid")
+                );
             }
         }
         Ok((Self { file, _lock: lock }, library))
@@ -609,7 +660,11 @@ impl Store {
 
     pub fn save(&self, library: &Library) -> Result<()> {
         let mut temp = NamedTempFile::new_in(self.file.parent().unwrap())?;
-        serde_json::to_writer_pretty(&mut temp, library)?;
+        {
+            let mut output = BufWriter::with_capacity(128 * 1024, temp.as_file_mut());
+            serde_json::to_writer(&mut output, library)?;
+            output.flush()?;
+        }
         temp.as_file().sync_all()?;
         temp.persist(&self.file)?;
         Ok(())

@@ -24,6 +24,8 @@ fn batch(dir: &Path, links: &str) -> Batch {
         mirrors: false,
         torrent: None,
         video: None,
+        clips: Vec::new(),
+        captions: None,
         name: String::new(),
         checksum: String::new(),
     }
@@ -157,6 +159,12 @@ fn wait_for(rx: &async_channel::Receiver<Event>, ready: impl Fn(&Library) -> boo
                 }
                 last = state;
             }
+            Ok(Event::Progress(updates)) => {
+                last.apply_progress(updates);
+                if ready(&last) {
+                    return last;
+                }
+            }
             Ok(Event::Engine(Some(e)) | Event::Error(e)) => panic!("{e}"),
             Ok(_) => (),
             Err(_) => thread::sleep(Duration::from_millis(25)),
@@ -266,6 +274,48 @@ fn video_format_selection_and_filename_safety() {
 }
 
 #[test]
+fn playlist_selection_and_captions_are_bounded() {
+    use crate::video::{Preview, caption_code};
+    for code in ["zh-Hans", "en", "es_419", "fr-CA"] {
+        assert!(caption_code(code));
+    }
+    for code in [
+        "all",
+        "live_chat",
+        "-en",
+        "en,es",
+        "en.*",
+        "video:en",
+        "../en",
+        "",
+    ] {
+        assert!(!caption_code(code));
+    }
+    let list = Preview::playlist(
+        br#"{"entries":[
+        {"_type":"url","url":"https://example.org/clip","title":"First"},
+        {"webpage_url":"https://example.org/clip","title":"Duplicate"},
+        {"url":"https://cdn.example.org/private?expires=1"},
+        {"webpage_url":"https://example.org/live","is_live":true},
+        {"webpage_url":"https://example.org/protected","has_drm":true},
+        {"_type":"url","url":"file:///tmp/unsafe"},
+        {"_type":"url","url":"https://example.org/second","title":"First"}
+    ]}"#,
+        "https://example.org/list".into(),
+    )
+    .unwrap();
+    assert_eq!(list.clips.len(), 2);
+    assert!(list.clips.iter().all(|c| c.selected));
+    let dir = tempdir().unwrap();
+    let mut input = batch(dir.path(), "");
+    input.video = Some(crate::video::Quality::Best);
+    input.clips = list.clips;
+    let tasks = Library::default().prepare(input).unwrap();
+    assert_eq!(tasks[0].name, "First.mp4");
+    assert_ne!(tasks[1].name, tasks[0].name);
+}
+
+#[test]
 #[ignore = "requires a generated media fixture, yt-dlp, and FFmpeg"]
 fn local_video_fixture() {
     use crate::video::{Quality, inspect};
@@ -282,19 +332,51 @@ fn local_video_fixture() {
         ("master.m3u8", Quality::Height(720)),
         ("jet.mpd", Quality::Best),
         ("jet.mp4", Quality::Mp3),
+        ("caption.html", Quality::Best),
     ] {
-        let preview = inspect(&format!("{base}/{name}"), &AtomicBool::new(false)).unwrap();
+        let preview = inspect(&format!("{base}/{name}"), false, &AtomicBool::new(false)).unwrap();
         assert!(preview.choices.contains(&q), "{preview:?}");
         let mut input = batch(dir.path(), &preview.url);
         input.video = Some(q);
         input.name = q.filename(&preview.title);
+        if name == "caption.html" {
+            assert!(preview.captions.iter().any(|s| s == "en"), "{preview:?}");
+            input.captions = Some("en".to_string());
+        }
         tx.send(Command::Add(input)).unwrap();
     }
+    tx.send(Command::Add(batch(
+        dir.path(),
+        &format!("{base}/subtitles.vtt"),
+    )))
+    .unwrap();
+    wait_for(&rx, |state| {
+        state.tasks.len() == 6 && !state.tasks.iter().any(|task| task.status.pending())
+    });
+    let preview = inspect(
+        &format!("{base}/series.html"),
+        true,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(preview.clips.len(), 2, "{preview:?}");
+    let mut input = batch(dir.path(), "");
+    input.video = Some(Quality::Best);
+    input.clips = preview.clips;
+    tx.send(Command::Add(input)).unwrap();
     let lib = wait_for(&rx, |state| {
-        state.tasks.len() == 4 && !state.tasks.iter().any(|task| task.status.pending())
+        state.tasks.len() == 8 && !state.tasks.iter().any(|task| task.status.pending())
     });
     for task in lib.tasks {
         assert_eq!(task.status, Status::Complete, "{:?}", task.error);
+        if task.video.is_none() {
+            assert!(
+                fs::read_to_string(task.path())
+                    .unwrap()
+                    .contains("JetFetch local subtitle check")
+            );
+            continue;
+        }
         let probe = std::process::Command::new("ffprobe")
             .args([
                 "-v",
@@ -314,6 +396,10 @@ fn local_video_fixture() {
         assert_eq!(
             streams.iter().any(|s| s["codec_type"] == "video"),
             task.video != Some(Quality::Mp3)
+        );
+        assert_eq!(
+            streams.iter().any(|s| s["codec_type"] == "subtitle"),
+            task.captions.is_some()
         );
         let length = media["format"]["duration"]
             .as_str()
@@ -457,4 +543,152 @@ fn torrent_web_seed() {
     stop.store(true, Ordering::Relaxed);
     let _ = TcpStream::connect(addr);
     server.join().unwrap();
+}
+
+// A deliberately per-connection-limited loopback fixture. The comparison
+// exercises the same split and checksum options as a user-created download.
+#[test]
+#[ignore = "local throughput comparison, run in release mode with aria2c"]
+fn range_benchmark() {
+    use super::engine::Engine;
+    use std::sync::atomic::AtomicUsize;
+    const LENGTH: usize = 32 * 1024 * 1024;
+    const BLOCK: usize = 64 * 1024;
+    const CHECKSUM: &str = "83ee47245398adee79bd9c0a8bc57b821e92aba10f5f9ade8a5d1fae4d8c4302";
+    fn respond(mut s: TcpStream, ranges: &AtomicUsize) -> std::io::Result<()> {
+        let mut span = None;
+        for line in BufReader::new(&s).lines() {
+            let line = line?.to_lowercase();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("range: bytes=")
+                && let Some((first, last)) = value.split_once('-')
+            {
+                span = Some((
+                    first.parse().unwrap_or(0),
+                    last.parse().unwrap_or(LENGTH - 1),
+                ));
+            }
+        }
+        let (start, end) = span.unwrap_or((0, LENGTH - 1));
+        if span.is_some() {
+            ranges.fetch_add(1, Ordering::Relaxed);
+            write!(
+                s,
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{LENGTH}\r\n"
+            )?;
+        } else {
+            write!(s, "HTTP/1.1 200 OK\r\n")?;
+        }
+        write!(
+            s,
+            "Content-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+            end + 1 - start
+        )?;
+        for i in (start..=end).step_by(BLOCK) {
+            thread::sleep(Duration::from_millis(16));
+            s.write_all(&[0u8; BLOCK][..BLOCK.min(end + 1 - i)])?;
+        }
+        Ok(())
+    }
+    let temp = tempdir().unwrap();
+    let lib = Library::default();
+    let engine = Engine::launch(&lib.settings).unwrap();
+    for count in [1, 8] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let ranges = Arc::new(AtomicUsize::new(0));
+        let requests = ranges.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let handle = thread::spawn(move || {
+            for stream in server.incoming().flatten() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ranges = requests.clone();
+                thread::spawn(move || {
+                    let _ = respond(stream, &ranges);
+                });
+            }
+        });
+        let mut input = batch(temp.path(), &format!("http://{addr}/sample-{count}.bin"));
+        input.checksum = CHECKSUM.into();
+        let mut task = lib.prepare(input).unwrap().remove(0);
+        let start = Instant::now();
+        let id = engine.start(&task, count).unwrap();
+        let mut peak = 0;
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            let progress = engine.poll(std::slice::from_ref(&id)).unwrap().remove(0);
+            peak = peak.max(
+                progress
+                    .connections
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0),
+            );
+            if progress.status == "complete" {
+                break;
+            }
+            assert_ne!(
+                progress.status, "error",
+                "aria2 error {:?}",
+                progress.error_code
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
+        task.publish(&mut lib.reserved()).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        assert_eq!(task.total, LENGTH as u64);
+        let bytes = fs::read(task.path()).unwrap();
+        assert!(bytes.iter().all(|b| *b == 0));
+        let n = ranges.load(Ordering::Relaxed);
+        println!(
+            "split={count}, peak connections={peak}, Range requests={n}, time={seconds:.3}s, speed={:.2} MiB/s, SHA-256 OK",
+            32. / seconds
+        );
+        if count > 1 {
+            assert!(n > 0 && peak > 1);
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(addr);
+        handle.join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "measures a synthetic history on a private temporary volume"]
+fn history_benchmark() {
+    let dir = tempdir().unwrap();
+    let (store, mut lib) = Store::open(dir.path()).unwrap();
+    for block in 0..100 {
+        let lines = (0..100)
+            .map(|offset| {
+                format!(
+                    "https://archive.example.org/sample-{:05}.zip",
+                    block * 100 + offset
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut tasks = lib.prepare(batch(dir.path(), &lines)).unwrap();
+        for task in &mut tasks {
+            task.total = 80 * 1024 * 1024;
+            task.done = task.total;
+            task.status = Status::Complete;
+        }
+        lib.tasks.extend(tasks);
+    }
+    let start = Instant::now();
+    store.save(&lib).unwrap();
+    let save = start.elapsed();
+    drop(store);
+    let start = Instant::now();
+    let (_, copy) = Store::open(dir.path()).unwrap();
+    let read = start.elapsed();
+    assert_eq!(copy.tasks.len(), lib.tasks.len());
+    assert_eq!(copy.tasks.last().unwrap().name, "sample-09999.zip");
+    let len = fs::metadata(dir.path().join("library.json")).unwrap().len();
+    println!("10,000 completed tasks, {len} bytes, save {save:?}, open {read:?}");
 }

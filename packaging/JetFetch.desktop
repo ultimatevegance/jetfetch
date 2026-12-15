@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=JetFetch
+GenericName=Download Manager
+GenericName[zh_CN]=下载管理器
+GenericName[zh_TW]=下載管理員
+Comment=Manage downloads, torrents and videos
+Comment[zh_CN]=管理下载、种子和视频
+Comment[zh_TW]=管理下載、種子和影片
+Exec=/opt/jetfetch/jetfetch %u
+Icon=app.jetfetch.JetFetch
+Terminal=false
+Categories=Network;FileTransfer;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+StartupWMClass=app.jetfetch.JetFetch

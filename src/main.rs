@@ -5,6 +5,7 @@ mod engine;
 mod feeds;
 mod i18n;
 mod model;
+mod runtime;
 #[cfg(test)]
 mod tests;
 mod torrent;
@@ -37,7 +38,10 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let (store, library) = Store::open(&root)?;
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(Assets);
+    #[cfg(target_os = "macos")]
+    app.on_open_urls(bridge::opened);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         library.settings.language.activate();
         ui::bind_keys(cx);

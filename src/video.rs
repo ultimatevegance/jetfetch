@@ -2,7 +2,7 @@
 //! persist extracted stream URLs. Re-resolve the original page when resuming.
 use crate::{
     i18n::t,
-    model::{Download, Store, parse_url},
+    model::{Download, parse_url},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Seek},
-    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -107,9 +106,86 @@ pub struct Preview {
     pub streams: Vec<&'static str>,
     pub choices: Vec<Quality>,
     pub size: Option<u64>,
+    pub captions: Vec<String>,
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Clip {
+    pub url: String,
+    pub title: String,
+    pub selected: bool,
+}
+
+pub fn caption_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 35
+        && code.as_bytes()[0].is_ascii_alphabetic()
+        && !matches!(code, "all" | "live_chat")
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Preview {
+    pub fn playlist(raw: &[u8], url: String) -> Result<Self> {
+        let data: Value = serde_json::from_slice(raw).context(t("video_error"))?;
+        let entries = data["entries"].as_array().context(t("not_playlist"))?;
+        let mut clips = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let base = web_url(&url)?;
+        for entry in entries.iter().take(50) {
+            if entry["is_live"] == true
+                || entry["has_drm"] == true
+                || matches!(
+                    entry["live_status"].as_str(),
+                    Some("is_live" | "is_upcoming")
+                )
+            {
+                continue;
+            }
+            // Prefer canonical item pages. Never persist transient signed
+            // stream URLs from a resolved playlist entry.
+            let page = entry["webpage_url"].as_str().filter(|s| *s != url);
+            let link = page.or_else(|| {
+                entry["url"].as_str().filter(|s| {
+                    matches!(entry["_type"].as_str(), Some("url" | "url_transparent"))
+                        || web_url(s)
+                            .is_ok_and(|u| u.origin() == base.origin() && u.query().is_none())
+                })
+            });
+            let Some(link) = link.and_then(|s| web_url(s).ok()) else {
+                continue;
+            };
+            if link == base || !seen.insert(link.clone()) {
+                continue;
+            }
+            let title = entry["title"]
+                .as_str()
+                .or_else(|| entry["id"].as_str())
+                .unwrap_or("Media")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            clips.push(Clip {
+                url: link.to_string(),
+                title,
+                selected: true,
+            });
+        }
+        ensure!(!clips.is_empty(), t("not_playlist"));
+        Ok(Self {
+            title: data["title"].as_str().unwrap_or(t("playlist")).to_owned(),
+            url,
+            duration: None,
+            size: None,
+            streams: Vec::new(),
+            captions: Vec::new(),
+            clips,
+            extractor: data["extractor"].as_str().unwrap_or("yt-dlp").to_owned(),
+            choices: vec![Quality::Best, Quality::Mp3, Quality::M4a],
+        })
+    }
     pub fn parse(raw: &[u8], url: String) -> Result<Self> {
         let item: Value = serde_json::from_slice(raw).context(t("video_error"))?;
         ensure!(
@@ -180,9 +256,21 @@ impl Preview {
             .as_u64()
             .or_else(|| item["filesize_approx"].as_u64());
         let extractor = item["extractor"].as_str().unwrap_or("yt-dlp").to_owned();
+        let captions = item["subtitles"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.iter())
+            .filter(|(language, formats)| {
+                caption_code(language) && formats.as_array().is_some_and(|rows| !rows.is_empty())
+            })
+            .map(|(language, _)| language.clone())
+            .take(128)
+            .collect();
         Ok(Self {
             url,
             title,
+            captions,
+            clips: Vec::new(),
             duration,
             extractor,
             streams,
@@ -192,37 +280,11 @@ impl Preview {
     }
 }
 
-fn tool_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Ok(dir) = Store::default_location() {
-        paths.push(
-            dir.join("tools/video")
-                .join(if cfg!(windows) { "Scripts" } else { "bin" }),
-        );
-    }
-    if let Some(path) = env::var_os("PATH") {
-        paths.extend(env::split_paths(&path).filter(|dir| dir.is_absolute()));
-    }
-    #[cfg(unix)]
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
-    paths
-}
-
 fn command(url: &Url) -> Result<Command> {
-    let dirs = tool_paths();
-    let find = |name: &str| {
-        dirs.iter()
-            .map(|p| p.join(format!("{name}{}", env::consts::EXE_SUFFIX)))
-            .find(|p| p.is_file())
-    };
-    let ytdlp = env::var_os("JETFETCH_YTDLP")
-        .map(PathBuf::from)
-        .or_else(|| find("yt-dlp"))
-        .context(t("video_install"))?;
-    ensure!(
-        find("ffmpeg").is_some() && find("ffprobe").is_some(),
-        t("video_ffmpeg")
-    );
+    let tools = crate::runtime::Paths::discover();
+    let ytdlp = tools.extractor.context(t("video_install"))?;
+    ensure!(tools.ffmpeg, t("video_ffmpeg"));
+    let dirs = tools.search;
     let mut cmd = Command::new(ytdlp);
     cmd.env("PATH", env::join_paths(dirs)?)
         .stdin(Stdio::null())
@@ -230,9 +292,6 @@ fn command(url: &Url) -> Result<Command> {
         .args([
             "--ignore-config",
             "--no-plugin-dirs",
-            "--no-playlist",
-            "--playlist-items",
-            "1",
             "--no-warnings",
             "--no-colors",
             "--no-exec",
@@ -293,12 +352,25 @@ pub fn web_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub fn inspect(raw: &str, cancelled: &AtomicBool) -> Result<Preview> {
+pub fn inspect(raw: &str, playlist: bool, cancelled: &AtomicBool) -> Result<Preview> {
     let url = web_url(raw)?;
     let mut file = tempfile::tempfile()?;
+    let errors = tempfile::tempfile()?;
+    let mut cmd = command(&url)?;
+    if playlist {
+        cmd.args([
+            "--yes-playlist",
+            "--flat-playlist",
+            "--playlist-items",
+            "1:50",
+            "-J",
+        ]);
+    } else {
+        cmd.args(["--no-playlist", "--playlist-items", "1", "-j"]);
+    }
     let mut child = Process(
-        command(&url)?
-            .args(["--skip-download", "--no-progress", "-j", "--", url.as_str()])
+        cmd.stderr(errors.try_clone()?)
+            .args(["--skip-download", "--no-progress", "--", url.as_str()])
             .stdout(file.try_clone()?)
             .spawn()
             .context(t("video_install"))?,
@@ -310,7 +382,9 @@ pub fn inspect(raw: &str, cancelled: &AtomicBool) -> Result<Preview> {
         ensure!(start.elapsed() < Duration::from_secs(65), t("timeout"));
         ensure!(file.metadata()?.len() <= MAX, t("video_error"));
         if let Some(status) = child.0.try_wait()? {
-            ensure!(status.success(), t("video_error"));
+            if !status.success() {
+                bail!(diagnostic(&errors, "video_error"));
+            }
             break;
         }
         thread::sleep(Duration::from_millis(60));
@@ -322,7 +396,50 @@ pub fn inspect(raw: &str, cancelled: &AtomicBool) -> Result<Preview> {
         !buf.is_empty() && buf.len() <= MAX as usize,
         t("video_error")
     );
-    Preview::parse(&buf, url.into())
+    if playlist {
+        Preview::playlist(&buf, url.into())
+    } else {
+        Preview::parse(&buf, url.into())
+    }
+}
+
+// Classify process errors without displaying or recording the URL, headers,
+// temporary access parameters, full command line or browser account names.
+fn diagnostic(mut file: &fs::File, fallback: &'static str) -> &'static str {
+    let mut raw = Vec::new();
+    let _ = file.rewind();
+    let _ = file.take(64 * 1024).read_to_end(&mut raw);
+    let message = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+    if message.contains("drm") {
+        t("drm")
+    } else if [
+        "sign in",
+        "log in",
+        "login required",
+        "logged-in",
+        "authentication required",
+        "requires authentication",
+        "cookies-from-browser",
+    ]
+    .iter()
+    .any(|part| message.contains(part))
+    {
+        t("video_login")
+    } else if message.contains("unsupported url") {
+        t("video_unsupported")
+    } else if message.contains("not available in your country")
+        || message.contains("geo-restricted")
+    {
+        t("video_region")
+    } else if message.contains("http error 403") {
+        t("video_denied")
+    } else if message.contains("http error 404") {
+        t("missing")
+    } else if message.contains("timed out") {
+        t("timeout")
+    } else {
+        t(fallback)
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -334,6 +451,7 @@ struct Meter {
 
 pub struct Job {
     child: Process,
+    errors: fs::File,
     state: Arc<Mutex<Meter>>,
 }
 
@@ -342,6 +460,16 @@ impl Job {
         let url = web_url(&task.url)?;
         let mut cmd = command(&url)?;
         quality.options(&mut cmd);
+        let errors = tempfile::tempfile()?;
+        cmd.stderr(errors.try_clone()?)
+            .args(["--no-playlist", "--playlist-items", "1"]);
+        if let Some(code) = &task.captions {
+            ensure!(
+                caption_code(code) && quality.extension() == "mp4",
+                t("subtitle_invalid")
+            );
+            cmd.args(["--embed-subs", "--sub-langs", code]);
+        }
         let dir = task.part();
         if !dir.exists() {
             fs::create_dir(&dir)?;
@@ -378,7 +506,11 @@ impl Job {
                 }
             }
         });
-        Ok(Self { child, state })
+        Ok(Self {
+            child,
+            state,
+            errors,
+        })
     }
 
     pub fn poll(&mut self, task: &mut Download) -> Result<bool> {
@@ -389,7 +521,7 @@ impl Job {
         }
         if let Some(status) = self.child.0.try_wait()? {
             if !status.success() {
-                bail!(t("video_failure"));
+                bail!(diagnostic(&self.errors, "video_failure"));
             }
             // The final container size can differ from the sum of its streams.
             task.total = 0;

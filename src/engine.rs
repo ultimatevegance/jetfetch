@@ -5,10 +5,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    fs,
     io::Write,
     net::TcpListener,
-    path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
     time::Duration,
@@ -21,6 +20,7 @@ pub struct Engine {
     agent: ureq::Agent,
     url: String,
     token: String,
+    _session: tempfile::TempDir,
 }
 
 #[derive(Deserialize)]
@@ -58,30 +58,16 @@ impl Progress {
     }
 }
 
-fn binary() -> PathBuf {
-    if let Some(path) = env::var_os("ARIA2C") {
-        return path.into();
-    }
-    [
-        "/opt/homebrew/bin/aria2c",
-        "/usr/local/bin/aria2c",
-        "/usr/bin/aria2c",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-    .unwrap_or_else(|| "aria2c".into())
-}
-
 impl Engine {
     pub fn launch(settings: &Settings) -> Result<Self> {
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
         let peer_port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
         let secret = Uuid::new_v4().simple().to_string();
-        let mut config = NamedTempFile::new()?;
+        let session = tempfile::tempdir()?;
+        let mut config = NamedTempFile::new_in(&session)?;
         writeln!(config, "rpc-secret={secret}")?;
         config.flush()?;
-        let mut command = Command::new(binary());
+        let mut command = Command::new(crate::runtime::aria2());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -96,7 +82,7 @@ impl Engine {
             .arg(format!("--dht-listen-port={peer_port}"))
             .arg(format!(
                 "--dht-file-path={}",
-                config.path().with_extension("dht").display()
+                session.path().join("dht.dat").display()
             ))
             .args([
                 "--enable-rpc=true",
@@ -137,6 +123,7 @@ impl Engine {
             .context(t("install"))?;
         let mut engine = Self {
             child,
+            _session: session,
             agent: ureq::Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)

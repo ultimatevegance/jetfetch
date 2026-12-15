@@ -4,6 +4,7 @@ import functools
 import http.server
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -28,12 +29,33 @@ with tempfile.TemporaryDirectory() as directory:
         encoding="utf-8")
     (work / "master.m3u8").write_text(
         "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1280x720\njet.m3u8\n", encoding="utf-8")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+    shutil.copyfile(work / "jet.mp4",work / "second.mp4")
+    (work / "caption.html").write_text(
+        '<html><head><title>JetFetch captions</title></head><body><video controls>'
+        '<source src="jet.mp4" type="video/mp4">'
+        '<track label="English" kind="subtitles" srclang="en" src="subtitles.vtt" default>'
+        '</video></body></html>', encoding="utf-8")
+    (work / "subtitles.vtt").write_text(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nJetFetch local subtitle check\n", encoding="utf-8")
+    (work / "series.html").write_text(
+        '<html><head><title>JetFetch playlist</title></head><body>'
+        '<video src="jet.mp4"></video><video src="second.mp4"></video></body></html>', encoding="utf-8")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def copyfile(self, source, outputfile):
+            # A probe can close its socket as soon as it recognizes the format.
+            try:
+                super().copyfile(source, outputfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    handler = functools.partial(Handler, directory=directory)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as http:
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
             subprocess.run(["cargo", "test", "--release", "--locked", "local_video_fixture",
                             "--", "--ignored", "--nocapture"], cwd=ROOT, check=True,
-                           env=dict(os.environ, JETFETCH_VIDEO_FIXTURE=f"http://127.0.0.1:{http.server_port}"))
+                           env=dict(os.environ, PATH=str(ROOT / "target/engines") + os.pathsep + os.environ["PATH"],
+                                    JETFETCH_VIDEO_FIXTURE=f"http://127.0.0.1:{http.server_port}"))
         finally:
             http.shutdown()

@@ -1,0 +1,10 @@
+JetFetch desktop dependency notices
+For each package the corresponding source can be found at the linked URL.
+{{#each licenses}}
+===============================================================================
+{{name}} ({{id}})
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}   https://crates.io/crates/{{crate.name}}/{{crate.version}}
+{{/each}}
+{{{text}}}
+{{/each}}
