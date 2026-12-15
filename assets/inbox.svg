@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="408" viewBox="0 0 300 204">
+  <defs>
+    <linearGradient id="tray" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#c6ecff"/><stop offset=".55" stop-color="#8dceff"/><stop offset="1" stop-color="#549bfa"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="0" y1="1" x2="0" y2="0">
+      <stop stop-color="#1463f3"/><stop offset="1" stop-color="#7abfff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".17" y1="0" x2=".86" y2="1">
+      <stop stop-color="#ffffff" stop-opacity=".98"/><stop offset=".45" stop-color="#e5f4ff" stop-opacity=".95"/><stop offset="1" stop-color="#aedbff" stop-opacity=".82"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1=".15" y1="0" x2=".4" y2="1">
+      <stop stop-color="#43cdff"/><stop offset=".46" stop-color="#208eff"/><stop offset="1" stop-color="#105bf4"/>
+    </linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#006fee" stop-opacity=".25"/><stop offset="1" stop-color="#006fee" stop-opacity="0"/></radialGradient>
+    <path id="sparkle" d="M0 -9 Q1.5 -1.5 9 0 Q1.5 1.5 0 9 Q-1.5 1.5 -9 0 Q-1.5 -1.5 0 -9"/>
+  </defs>
+  <ellipse cx="150" cy="175" rx="98" ry="20" fill="url(#shadow)"/>
+  <g fill="none" stroke="#91bfff" stroke-opacity=".38">
+    <ellipse cx="150" cy="109" rx="129" ry="36" transform="rotate(-16 150 109)" stroke-dasharray="3 5"/>
+    <circle cx="150" cy="102" r="95" stroke-opacity=".15"/><circle cx="150" cy="102" r="77" stroke-opacity=".22"/>
+  </g>
+  <circle cx="40" cy="150" r="4.5" fill="#86c1ff"/>
+  <circle cx="263" cy="67" r="4" fill="#75dafc"/>
+  <circle cx="73" cy="67" r="3.5" fill="#c2d9fe"/>
+  <g fill="#5ea9ff"><use href="#sparkle" x="53" y="95"/><use href="#sparkle" x="207" y="43"/></g>
+  <path d="M48 98Q56 96 58 88Q60 96 68 98Q60 100 58 108Q56 100 48 98M201 41Q207 40 209 32Q211 40 217 41Q211 43 209 50Q207 43 201 41" fill="#62afff"/>
+  <path d="M72 126 96 84Q100 76 111 76H189Q200 76 204 84L228 126V153Q228 171 210 171H90Q72 171 72 153Z" fill="url(#tray)"/>
+  <path d="M81 124 102 89Q105 84 112 84H188Q195 84 198 89L219 124Z" fill="url(#inside)"/>
+  <path d="M108 123 98 72Q96 64 104 62L175 49Q183 47 185 55L198 122Z" fill="#bfe6ff" stroke="#f1fcff" stroke-width="2"/>
+  <path d="M100 124 108 60Q109 53 117 54L191 65Q199 66 197 74L189 128Z" fill="url(#glass)" stroke="white" stroke-width="2"/>
+  <path d="M136 28Q136 20 144 20H156Q164 20 164 28V66H181Q191 66 184 75L157 105Q150 113 143 105L116 75Q109 66 119 66H136Z" fill="#115fea" opacity=".22" transform="translate(0 6)"/>
+  <path d="M136 26Q136 18 144 18H156Q164 18 164 26V64H181Q191 64 184 73L157 103Q150 111 143 103L116 73Q109 64 119 64H136Z" fill="url(#arrow)" stroke="#c9f6ff" stroke-width="1.8"/>
+  <path d="M71 129Q71 119 81 119H114Q120 119 123 125L127 132Q130 137 137 137H163Q170 137 173 132L177 125Q180 119 186 119H219Q229 119 229 129V154Q229 172 211 172H89Q71 172 71 154Z" fill="url(#glass)" stroke="#fff" stroke-opacity=".84" stroke-width="2"/>
+  <rect x="135" y="151" width="30" height="5" rx="2.5" fill="#639fe9" opacity=".54"/>
+</svg>
