@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#060914">
+  <meta name="description" content="JetFetch is a native download manager for files, torrents and video on macOS, Windows and Linux.">
+  <meta property="og:title" content="JetFetch | Downloads at full speed">
+  <meta property="og:image" content="https://ultimatevegance.github.io/jetfetch/screens/dashboard.webp">
+  <meta property="og:description" content="Follow each transfer live, inspect torrent pieces and choose video quality before you download.">
+  <title>JetFetch | Downloads at full speed</title>
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="preload" as="image" href="./wing.webp">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip" data-t="skip">Skip to content</a>
+  <div class="backdrop" aria-hidden="true"></div>
+  <header class="wrap">
+    <a href="#top" id="top" class="brand"><img src="./mark.svg" width="38" height="38" alt="">JetFetch</a>
+    <nav>
+      <a href="#tour" data-t="tour">Product tour</a>
+      <a href="#chrome">Chrome</a>
+      <a href="#install" data-t="setup">Installation</a>
+    </nav>
+    <div class="actions">
+      <button class="theme button button--ghost button--icon-only" id="theme" data-label="theme"><span data-icon="sun"></span></button>
+      <label class="language">
+        <span data-icon="globe-simple"></span>
+        <span id="lang-label">EN</span>
+        <span data-icon="caret-down"></span>
+        <select id="language" aria-label="Language" data-label="language">
+          <option value="system" data-t="system">System</option>
+          <option value="en">English</option>
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+        </select>
+      </label>
+      <a class="github button button--outline" href="https://github.com/ultimatevegance/jetfetch" aria-label="GitHub">
+        <span data-icon="github-logo"></span><span>GitHub</span>
+      </a>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero wrap">
+      <h1><span data-t="first">Downloads at</span><br><span data-t="second">full speed.</span></h1>
+      <p data-t="intro">A native download manager for files, torrents and video on macOS, Windows and Linux.</p>
+      <div class="cta">
+        <a class="button button--primary button--lg" href="#install"><span data-icon="download-simple"></span><span data-t="get">Get JetFetch</span></a>
+        <a class="button button--outline button--lg" href="#tour"><span data-t="explore">Explore the app</span><span data-icon="arrow-down"></span></a>
+      </div>
+    </section>
+    <section id="tour" class="wrap" data-label="tour">
+      <div class="gallery-tools">
+        <div class="view-switch scroll" id="views" role="group" data-label="screens">
+          <button data-screen="dashboard" aria-pressed="true"><span data-icon="chart-line-up"></span><span data-t="dashboard">Dashboard</span></button>
+          <button data-screen="queue" aria-pressed="false"><span data-icon="stack-simple"></span><span data-t="queue">Queue</span></button>
+          <button data-screen="torrent" aria-pressed="false"><span data-icon="squares-four"></span><span data-t="torrent">Torrents</span></button>
+          <button data-screen="video" aria-pressed="false"><span data-icon="play-circle"></span><span data-t="video">Video</span></button>
+          <button data-screen="feeds" aria-pressed="false"><span data-icon="rss"></span><span data-t="feeds">Feeds</span></button>
+        </div>
+        <button class="button button--ghost button--icon-only zoom" id="expand" data-label="zoom"><span data-icon="magnifying-glass-plus"></span></button>
+      </div>
+      <figure>
+        <button class="screen" id="screen" data-label="zoom">
+          <img width="2240" height="1486" fetchpriority="high" id="preview" src="./screens/dashboard.webp" alt="JetFetch live download chart and file distribution">
+        </button>
+        <figcaption id="caption" aria-live="polite">Watch transfer speeds change by the second. Review completed bytes across seven or thirty days.</figcaption>
+      </figure>
+    </section>
+    <section class="features wrap">
+      <div>
+        <h2 data-t="features">Fine control over every transfer.</h2>
+        <p data-t="engine">A Rust interface built with GPUI keeps the queue responsive while aria2 transfers files in the background.</p>
+      </div>
+      <div class="details">
+        <details open>
+          <summary><span data-t="segments">Parallel transfers and mirrors</span><span data-icon="caret-down"></span></summary>
+          <p data-t="segmentsText"></p>
+        </details>
+        <details>
+          <summary><span data-t="restore">Resume and verify files</span><span data-icon="caret-down"></span></summary>
+          <p data-t="restoreText"></p>
+        </details>
+        <details>
+          <summary><span data-t="peer">BitTorrent and subscriptions</span><span data-icon="caret-down"></span></summary>
+          <p data-t="peerText"></p>
+        </details>
+        <details>
+          <summary><span data-t="streams">Video and audio formats</span><span data-icon="caret-down"></span></summary>
+          <p data-t="streamsText"></p>
+          <a class="inline-link" href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md"><span data-t="sites"></span><span data-icon="arrow-up-right"></span></a>
+        </details>
+        <details>
+          <summary><span data-t="glass">Native window effects</span><span data-icon="caret-down"></span></summary>
+          <p data-t="glassText"></p>
+        </details>
+      </div>
+    </section>
+    <section id="chrome" class="wrap">
+      <div class="extension">
+        <div class="extension-art"><img width="356" height="423" loading="lazy" src="./screens/chrome.webp" alt="JetFetch Chrome" id="plugin"></div>
+        <div>
+          <span class="chrome-icon" data-icon="google-chrome-logo"></span>
+          <h2 data-t="browser">From Chrome to your queue.</h2>
+          <p data-t="browserText"></p>
+          <a class="button button--primary button--lg chrome-download" href="https://ultimatevegance.github.io/jetfetch/JetFetch-Chrome.zip" download><span data-icon="download-simple"></span><span data-t="downloadExtension"></span></a>
+          <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#chrome"><span data-t="connect">Connect Chrome</span><span data-icon="arrow-up-right"></span></a>
+        </div>
+      </div>
+    </section>
+    <section id="install" class="wrap">
+      <h2 data-t="install">Get JetFetch</h2>
+      <p data-t="installText"></p>
+      <div class="platform">
+        <div class="view-switch" id="systems" role="group" data-label="platform">
+          <button data-os="mac" aria-pressed="true"><span data-icon="apple-logo"></span>macOS</button>
+          <button data-os="win" aria-pressed="false"><span data-icon="windows-logo"></span>Windows</button>
+          <button data-os="linux" aria-pressed="false"><span data-icon="linux-logo"></span>Linux</button>
+        </div>
+        <div class="instructions">
+          <div><h3 data-t="engineTitle"></h3><p id="dependency"></p></div>
+          <div class="code"><code id="command"></code><button id="copy" data-label="copy"><span data-icon="copy"></span></button></div>
+          <div><h3 id="package"></h3><p data-t="downloadText"></p></div>
+          <div class="build-links">
+            <a class="button button--primary button--lg" href="https://github.com/ultimatevegance/jetfetch/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess"><span data-t="builds">View builds</span><span data-icon="arrow-up-right"></span></a>
+            <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#run-from-source"><span data-t="compile">Build from source</span><span data-icon="arrow-up-right"></span></a>
+          </div>
+        </div>
+      </div>
+      <p class="note" data-t="mediaNote"></p>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="#top" class="brand"><img src="./mark.svg" width="30" height="30" alt="">JetFetch</a>
+    <a data-t="docs" href="https://github.com/ultimatevegance/jetfetch#readme">Documentation</a>
+    <a data-t="issues" href="https://github.com/ultimatevegance/jetfetch/issues">Report an issue</a>
+    <a href="https://github.com/ultimatevegance/jetfetch">GitHub</a>
+  </footer>
+  <dialog id="lightbox">
+    <button id="close" class="button button--icon-only button--secondary" data-label="close"><span data-icon="x"></span></button>
+    <img id="large" width="2240" height="1486" alt="">
+  </dialog>
+  <noscript>Enable JavaScript for language selection and additional screenshots. <a href="https://github.com/ultimatevegance/jetfetch#run-from-source">Installation instructions</a></noscript>
+</body>
+</html>
