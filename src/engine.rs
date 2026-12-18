@@ -5,22 +5,48 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fs,
     io::Write,
     net::TcpListener,
     process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
+const METADATA_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The child may have accepted an add. Disconnect all its jobs before scheduling more.
+#[derive(Debug)]
+pub struct AmbiguousAdd;
+
+impl std::fmt::Display for AmbiguousAdd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(t("offline"))
+    }
+}
+
+impl std::error::Error for AmbiguousAdd {}
+
 pub struct Engine {
-    child: Child,
+    child: RefCell<Child>,
+    metadata_deadlines: RefCell<HashMap<String, Instant>>,
     agent: ureq::Agent,
     url: String,
     token: String,
     _session: tempfile::TempDir,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Stopped {
+    Interrupted,
+    Complete,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +57,12 @@ pub struct Progress {
     pub completed_length: String,
     pub download_speed: String,
     pub error_code: Option<String>,
+    // Used only for classification. Never display, log or persist this field:
+    // it can contain signed source URLs.
+    error_message: Option<String>,
+    seeder: Option<String>,
+    verified_length: Option<String>,
+    verify_integrity_pending: Option<String>,
     pub upload_speed: Option<String>,
     pub upload_length: Option<String>,
     pub bitfield: Option<String>,
@@ -38,18 +70,54 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub fn is_seed(&self) -> bool {
+        self.status == "active"
+            && self.seeder.as_deref() == Some("true")
+            && self.verified_length.is_none()
+            && self.verify_integrity_pending.as_deref() != Some("true")
+    }
+
+    pub fn retryable(&self) -> bool {
+        if self.status != "error" {
+            return false;
+        }
+        let message = self.error_message.as_deref().unwrap_or_default();
+        match self.error_code.as_deref() {
+            Some("2" | "5" | "6" | "19" | "29") => true,
+            // aria2 uses its catch-all code for connection refusal, and 22
+            // for both permanent and transient HTTP responses.
+            Some("1") => {
+                message.starts_with("Failed to establish connection")
+                    || message.starts_with("Connection reset by peer")
+            }
+            Some("22") => matches!(
+                message.split_whitespace().next_back(),
+                Some(
+                    "status=408"
+                        | "status=429"
+                        | "status=500"
+                        | "status=502"
+                        | "status=503"
+                        | "status=504"
+                )
+            ),
+            _ => false,
+        }
+    }
+
     pub fn reason(&self) -> String {
         // aria2's full errorMessage may contain credentials from signed URLs.
         let code = self.error_code.as_deref().unwrap_or("?");
         let hint = match code {
             "2" | "5" => t("timeout"),
             "3" | "4" => t("missing"),
-            "6" => t("network"),
+            "6" | "19" => t("network"),
             "8" => t("no_resume"),
             "9" => t("disk_full"),
             "13" | "14" | "15" | "16" | "17" | "18" => t("write_failed"),
-            "19" => t("auth"),
-            "22" | "24" => t("bad_response"),
+            "24" => t("auth"),
+            "1" | "22" if self.retryable() => t("unavailable"),
+            "22" => t("bad_response"),
             "29" => t("unavailable"),
             "32" => t("mismatch"),
             _ => t("failure"),
@@ -96,7 +164,7 @@ impl Engine {
                 } else {
                     "--enable-dht=true"
                 },
-                "--seed-time=0",
+                "--bt-detach-seed-only=true",
                 "--bt-enable-lpd=false",
                 "--enable-peer-exchange=true",
                 "--rpc-max-request-size=12M",
@@ -106,8 +174,10 @@ impl Engine {
                 "--auto-file-renaming=false",
                 "--allow-overwrite=false",
                 "--auto-save-interval=1",
-                "--max-tries=4",
-                "--retry-wait=3",
+                // JetFetch persists the backoff across restarts. A nonzero
+                // retry-wait lets aria2 classify 503 as temporary overload.
+                "--max-tries=1",
+                "--retry-wait=1",
                 "--connect-timeout=15",
                 "--timeout=30",
                 "--summary-interval=0",
@@ -122,10 +192,13 @@ impl Engine {
             .spawn()
             .context(t("install"))?;
         let mut engine = Self {
-            child,
+            child: RefCell::new(child),
+            metadata_deadlines: RefCell::default(),
             _session: session,
             agent: ureq::Agent::config_builder()
                 .proxy(None)
+                // aria2 sends JSON-RPC rejections with HTTP 400.
+                .http_status_as_error(false)
                 .max_redirects(0)
                 .timeout_global(Some(Duration::from_secs(3)))
                 .build()
@@ -134,7 +207,7 @@ impl Engine {
             token: format!("token:{secret}"),
         };
         for _ in 0..80 {
-            if let Some(code) = engine.child.try_wait()? {
+            if let Some(code) = engine.child.get_mut().try_wait()? {
                 bail!("{} ({code})", t("launch"));
             }
             if engine.call("getVersion", vec![]).is_ok() {
@@ -146,7 +219,7 @@ impl Engine {
         bail!(t("start_timeout"))
     }
 
-    fn request(&self, method: &str, params: Value) -> Result<Value> {
+    fn envelope(&self, method: &str, params: Value) -> Result<Value> {
         let mut response = self
             .agent
             .post(&self.url)
@@ -154,9 +227,42 @@ impl Engine {
                 json!({"jsonrpc":"2.0", "id":"downloader", "method":method, "params":params}),
             )
             .context(t("offline"))?;
-        let mut body = response.body_mut().read_json::<Value>()?;
+        let body = response.body_mut().read_json::<Value>()?;
+        ensure!(
+            body["id"] == "downloader" && body["jsonrpc"] == "2.0",
+            t("invalid_status")
+        );
+        Ok(body)
+    }
+
+    fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let mut body = self.envelope(method, params)?;
         ensure!(body.get("result").is_some(), t("rejected"));
         Ok(body["result"].take())
+    }
+
+    fn add(&self, method: &str, mut params: Vec<Value>, mut options: Value) -> Result<String> {
+        let gid = Uuid::new_v4().simple().to_string()[..16].to_owned();
+        options["gid"] = json!(gid);
+        params.insert(0, json!(self.token));
+        params.push(options);
+        if let Ok(body) = self.envelope(method, Value::Array(params)) {
+            if body.get("error").is_none() && body["result"] == gid {
+                return Ok(gid);
+            }
+            if body.get("result").is_none()
+                && body["error"]["code"].is_i64()
+                && body["error"]["message"].is_string()
+            {
+                bail!(t("rejected"));
+            }
+        }
+        // Even a missing GID cannot rule out a delayed add. Stop the producer
+        // before the worker releases any of its staging paths.
+        let mut child = self.child.borrow_mut();
+        child.kill().context(AmbiguousAdd)?;
+        child.wait().context(AmbiguousAdd)?;
+        Err(AmbiguousAdd.into())
     }
 
     fn call(&self, method: &str, mut params: Vec<Value>) -> Result<Value> {
@@ -175,11 +281,18 @@ impl Engine {
         Ok(())
     }
 
-    pub fn start(&self, task: &Download, connections: u8) -> Result<String> {
-        if let Some(gid) = &task.gid {
-            self.call("unpause", vec![json!(gid)])?;
-            return Ok(gid.clone());
+    fn proxy(options: &mut Value, settings: &Settings) {
+        if !settings.proxy.is_empty() {
+            // Per-protocol environment options take precedence over all-proxy.
+            for key in ["http-proxy", "https-proxy", "ftp-proxy"] {
+                options[key] = json!(settings.proxy);
+            }
+            options["no-proxy"] = json!("");
         }
+    }
+
+    pub fn start(&self, task: &mut Download, settings: &Settings) -> Result<String> {
+        debug_assert!(task.gid.is_none());
         ensure!(task.directory.is_dir(), t("directory_lost"));
         if task.peer.is_none() {
             for path in [task.part(), task.control()] {
@@ -198,10 +311,25 @@ impl Engine {
             let dir = stage.join(if peer.ready { "payload" } else { "meta" });
             ensure!(!dir.is_symlink(), t("unsafe_path"));
             fs::create_dir_all(&dir)?;
-            let mut opts =
-                json!({"dir":dir,"seed-time":"0","check-integrity":"true","continue":"true"});
-            let response = if peer.ready {
+            let mut opts = json!({"dir":dir,"check-integrity":"true","continue":"true"});
+            Self::proxy(&mut opts, settings);
+            return if peer.ready {
                 let meta = crate::torrent::Torrent::checked(task)?;
+                let peer = task.peer.as_mut().expect("verified torrent");
+                // Recheck the original metadata, including older profiles that
+                // never recorded the private flag. Don't trust a cached label.
+                peer.manifest = meta.manifest().into();
+                if let Some(extra) = meta.additional_trackers(&settings.trackers, peer) {
+                    opts["bt-tracker"] = json!(extra);
+                }
+                // An interrupted publication can require another integrity
+                // check, but it has already used its permission to seed.
+                peer.limits = if peer.seed_started.is_some() {
+                    Default::default()
+                } else {
+                    settings.seeding
+                };
+                peer.limits.options(&mut opts);
                 if !peer.selected.is_empty() {
                     opts["select-file"] = json!(
                         peer.selected
@@ -211,19 +339,38 @@ impl Engine {
                             .join(",")
                     );
                 }
-                self.call("addTorrent", vec![json!(meta.encoded()), json!([]), opts])?
+                self.add(
+                    "aria2.addTorrent",
+                    vec![json!(meta.encoded()), json!([])],
+                    opts,
+                )
             } else {
+                // bt-save-metadata won't replace a stale file. Only discard
+                // this magnet's scratch output, including mixed-case variants.
+                let expected = format!("{}.torrent", peer.hash);
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    if entry.file_name().eq_ignore_ascii_case(&expected) {
+                        ensure!(entry.file_type()?.is_file(), t("unsafe_path"));
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+                crate::torrent::SeedLimits::default().options(&mut opts);
                 opts["bt-metadata-only"] = json!("true");
                 opts["bt-save-metadata"] = json!("true");
-                self.call("addUri", vec![json!([task.url]), opts])?
+                let gid = self.add("aria2.addUri", vec![json!([task.url])], opts)?;
+                self.metadata_deadlines
+                    .borrow_mut()
+                    .insert(gid.clone(), Instant::now() + METADATA_TIMEOUT);
+                Ok(gid)
             };
-            return response.as_str().map(str::to_owned).context(t("no_id"));
         }
         // Without a control file, sparse segments must not be mistaken for a
         // contiguous prefix. Start over with this job's private staging file.
         if task.part().is_file() && !task.control().exists() {
             fs::remove_file(task.part())?;
         }
+        let connections = settings.connections;
         let mut options = json!({
             "dir": task.directory.to_str().context(t("encoding"))?,
             "out": task.part_name(),
@@ -232,40 +379,93 @@ impl Engine {
             "continue": "true",
             "always-resume": "false",
         });
+        Self::proxy(&mut options, settings);
         if let Some(checksum) = &task.sha256 {
             options["checksum"] = json!(format!("sha-256={checksum}"));
         }
         let sources = std::iter::once(&task.url)
             .chain(&task.mirrors)
             .collect::<Vec<_>>();
-        self.call("addUri", vec![json!(sources), options])?
-            .as_str()
-            .map(str::to_owned)
-            .context(t("no_id"))
+        self.add("aria2.addUri", vec![json!(sources)], options)
     }
 
-    pub fn pause(&self, gid: &str) -> Result<()> {
-        self.call("forcePause", vec![json!(gid)])?;
-        Ok(())
+    /// Detach a job without deleting its control file. forceRemove is only
+    /// an acknowledgement: wait for writers to close before reuse or cleanup.
+    pub fn remove(&self, gid: &str) -> Result<Stopped> {
+        let stopped = self.stop(gid)?;
+        self.metadata_deadlines.borrow_mut().remove(gid);
+        Ok(stopped)
     }
 
-    pub fn remove(&self, gid: &str) -> Result<()> {
-        self.call("forceRemove", vec![json!(gid)])?;
-        Ok(())
+    fn stop(&self, gid: &str) -> Result<Stopped> {
+        let accepted = self.call("forceRemove", vec![json!(gid)]);
+        let start = Instant::now();
+        loop {
+            // Unlike a direct call, multicall preserves a per-job error as
+            // JSON so a missing GID is distinguishable from a transport error.
+            let result = self.request(
+                "system.multicall",
+                json!([[{"methodName":"aria2.tellStatus", "params":[self.token,gid,["status"]]}]]),
+            )?;
+            match result[0][0]["status"].as_str() {
+                // A short transfer or the native seed limit may win the race.
+                Some("complete") => return Ok(Stopped::Complete),
+                Some("removed" | "error") => return Ok(Stopped::Interrupted),
+                // aria2 forgets a removed waiting/paused GID immediately.
+                None if accepted.is_ok()
+                    && result[0]["code"] == 1
+                    && result[0]["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(gid)) =>
+                {
+                    return Ok(Stopped::Interrupted);
+                }
+                Some("active" | "waiting" | "paused") if accepted.is_ok() => {
+                    ensure!(start.elapsed() < Duration::from_secs(3), t("stop_timeout"));
+                    thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    accepted?;
+                    bail!(t("invalid_status"));
+                }
+            }
+        }
     }
 
     pub fn poll(&self, ids: &[String]) -> Result<Vec<Progress>> {
         let calls: Vec<_> = ids.iter().map(|id| json!({
             "methodName":"aria2.tellStatus",
-            "params":[self.token, id, ["status","totalLength","completedLength","downloadSpeed","errorCode","connections","uploadSpeed","uploadLength","bitfield"]]
+            "params":[self.token, id, ["status","totalLength","completedLength","downloadSpeed",
+                "errorCode","errorMessage","connections","uploadSpeed","uploadLength","bitfield",
+                "seeder","verifiedLength","verifyIntegrityPending"]]
         })).collect();
         let data = self.request("system.multicall", json!([calls]))?;
         let entries = data.as_array().context(t("invalid_status"))?;
         ensure!(entries.len() == ids.len(), t("no_status"));
-        entries
+        let mut progress = entries
             .iter()
-            .map(|entry| Ok(serde_json::from_value(entry[0].clone())?))
-            .collect()
+            .map(|entry| serde_json::from_value(entry[0].clone()))
+            .collect::<Result<Vec<Progress>, _>>()?;
+        let mut deadlines = self.metadata_deadlines.borrow_mut();
+        for (gid, p) in ids.iter().zip(&mut progress) {
+            let Some(&deadline) = deadlines.get(gid) else {
+                continue;
+            };
+            if !matches!(p.status.as_str(), "complete" | "error" | "removed") {
+                if Instant::now() < deadline {
+                    continue;
+                }
+                match self.stop(gid)? {
+                    Stopped::Complete => p.status = "complete".into(),
+                    Stopped::Interrupted => {
+                        p.status = "error".into();
+                        p.error_code = Some("2".into()); // retryable timeout
+                    }
+                }
+            }
+            deadlines.remove(gid);
+        }
+        Ok(progress)
     }
 
     pub fn inspect(&self, gid: &str, count: usize) -> Result<crate::torrent::LivePeers> {
@@ -284,7 +484,7 @@ impl Engine {
     }
 
     pub fn stopped(&mut self) -> bool {
-        self.child.try_wait().ok().flatten().is_some()
+        self.child.get_mut().try_wait().ok().flatten().is_some()
     }
 }
 
@@ -300,7 +500,7 @@ impl Drop for Engine {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.get_mut().kill();
+        let _ = self.child.get_mut().wait();
     }
 }

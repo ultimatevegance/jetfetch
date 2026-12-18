@@ -16,7 +16,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 install -m755 "$binary" "$app/Contents/MacOS/JetFetch"
 notices="$app/Contents/Resources/Licenses"
 mkdir -p "$notices"
-cp packaging/{LUCIDE,DEPENDENCIES}.txt "$notices/"
+cp packaging/{PHOSPHOR,LUCIDE,DEPENDENCIES}.txt "$notices/"
 if [[ -d $engines ]]; then
   mkdir -p "$app/Contents/Helpers"
   cp -R "$engines/licenses/." "$notices/"
@@ -25,10 +25,10 @@ if [[ -d $engines ]]; then
     codesign -fs - "$app/Contents/Helpers/$file"
   done
 fi
-cp assets/mark.png "$work/mark.png"
+# The largest Retina icon needs all 1024 pixels of the original artwork.
 for n in 16 32 128 256 512; do
-  sips -z "$n" "$n" "$work/mark.png" --out "$icons/icon_${n}x${n}.png" >/dev/null
-  sips -z "$((2*n))" "$((2*n))" "$work/mark.png" --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
+  sips -s format png -z "$n" "$n" assets/mark.svg --out "$icons/icon_${n}x${n}.png" >/dev/null
+  sips -s format png -z "$((2*n))" "$((2*n))" assets/mark.svg --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/JetFetch.icns"
 version=$(awk -F'"' '/^version =/ {print $2;exit}' Cargo.toml)

@@ -122,6 +122,7 @@ pub fn opened(urls: Vec<String>) {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Import {
+    Show,
     Direct { links: Vec<String> },
     Video { url: String },
     Local { path: PathBuf },
@@ -130,6 +131,7 @@ pub enum Import {
 impl Import {
     fn validate(&self, local: bool) -> Result<()> {
         match self {
+            Self::Show => ensure!(local, "Expected a local launch"),
             Self::Direct { links } => {
                 ensure!((1..=100).contains(&links.len()), "Invalid link count");
                 for link in links {
@@ -222,7 +224,15 @@ fn enqueue(root: &Path, request: &Import) -> Result<bool> {
         "Import too large"
     );
     file.as_file().sync_all()?;
-    crate::publication::commit_temp(file, &inbox.join(format!("{}.json", Uuid::new_v4())))?;
+    let prefix = if matches!(request, Import::Show) {
+        "show-"
+    } else {
+        ""
+    };
+    crate::publication::commit_temp(
+        file,
+        &inbox.join(format!("{prefix}{}.json", Uuid::new_v4())),
+    )?;
     let lock = fs::File::options()
         .write(true)
         .create(true)
@@ -277,33 +287,143 @@ pub fn startup(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-pub fn next() -> Option<Import> {
-    let inbox = Store::location().ok()?.join("inbox");
-    if inbox.is_symlink() {
-        return None;
+/// Launching the application again (e.g. from the Windows Start menu) should
+/// restore the existing window even if it is hidden in the notification area.
+#[cfg(any(target_os = "macos", windows))]
+pub fn reopen(root: &Path, error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    ) && matches!(enqueue(root, &Import::Show), Ok(false))
+}
+
+#[derive(Default)]
+pub struct Inbox {
+    waiting: Option<(PathBuf, Import)>,
+}
+
+impl Inbox {
+    pub fn poll(&mut self) -> bool {
+        Store::location().is_ok_and(|root| self.poll_at(&root))
     }
-    let mut pending = fs::read_dir(inbox)
-        .ok()?
+
+    // A blocked editor keeps its next import on disk. Only new wake requests
+    // need to be read while that import waits.
+    fn poll_at(&mut self, root: &Path) -> bool {
+        let inbox = root.join("inbox");
+        let mut wake = false;
+        for path in pending(&inbox, self.waiting.is_some()) {
+            let Ok(file) = fs::File::open(&path) else {
+                continue;
+            };
+            let Some(input) = serde_json::from_reader::<_, Import>(file.take(MAX as u64 + 1))
+                .ok()
+                .filter(|input| input.validate(true).is_ok())
+            else {
+                let _ = fs::remove_file(path);
+                continue;
+            };
+            if matches!(input, Import::Show) {
+                wake |= fs::remove_file(path).is_ok();
+            } else if self.waiting.is_none() {
+                self.waiting = Some((path, input));
+                wake = true;
+                break;
+            }
+        }
+        wake
+    }
+
+    pub fn take(&mut self) -> Option<Import> {
+        let (path, _) = self.waiting.as_ref()?;
+        match fs::remove_file(path) {
+            Ok(()) => self.waiting.take().map(|(_, input)| input),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.waiting = None;
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+fn pending(inbox: &Path, wake_only: bool) -> Vec<PathBuf> {
+    if inbox.is_symlink() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(inbox) else {
+        return Vec::new();
+    };
+    let is_wake = |entry: &fs::DirEntry| entry.file_name().to_string_lossy().starts_with("show-");
+    let mut pending = entries
         .flatten()
         .filter(|entry| {
-            entry.path().extension().is_some_and(|e| e == "json")
+            (!wake_only || is_wake(entry))
+                && entry.path().extension().is_some_and(|e| e == "json")
                 && entry.file_type().is_ok_and(|ty| ty.is_file())
         })
         .collect::<Vec<_>>();
-    pending.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    for entry in pending {
-        let path = entry.path();
-        let input = fs::File::open(&path)
-            .ok()
-            .and_then(|file| serde_json::from_reader::<_, Import>(file.take(MAX as u64 + 1)).ok());
-        if fs::remove_file(path).is_ok()
-            && let Some(input) = input
-            && input.validate(true).is_ok()
-        {
-            return Some(input);
-        }
+    pending.sort_by_cached_key(|e| (!is_wake(e), e.metadata().and_then(|m| m.modified()).ok()));
+    pending.into_iter().map(|entry| entry.path()).collect()
+}
+
+#[test]
+fn blocked_import_survives_relaunch_and_keeps_queue_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut inbox = Inbox::default();
+    let count = || fs::read_dir(root.join("inbox")).unwrap().count();
+    enqueue(
+        root,
+        &Import::Direct {
+            links: vec!["https://example.org/first".into()],
+        },
+    )
+    .unwrap();
+    assert!(inbox.poll_at(root));
+    assert!(!inbox.poll_at(root));
+    enqueue(
+        root,
+        &Import::Video {
+            url: "https://example.org/second".into(),
+        },
+    )
+    .unwrap();
+    assert!(!inbox.poll_at(root));
+    for _ in 0..2 {
+        enqueue(root, &Import::Show).unwrap();
+        assert!(inbox.poll_at(root));
+        assert_eq!(count(), 2);
+        assert!(!inbox.poll_at(root));
     }
-    None
+    assert!(matches!(inbox.take(), Some(Import::Direct { .. })));
+    assert!(inbox.poll_at(root));
+    assert!(matches!(inbox.take(), Some(Import::Video { .. })));
+    assert_eq!(count(), 0);
+    assert!(!inbox.poll_at(root));
+}
+
+#[test]
+fn simultaneous_launches_wake_once_without_consuming_an_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    enqueue(
+        root,
+        &Import::Video {
+            url: "https://example.org/video".into(),
+        },
+    )
+    .unwrap();
+    enqueue(root, &Import::Show).unwrap();
+    enqueue(root, &Import::Show).unwrap();
+    let mut inbox = Inbox::default();
+    assert!(inbox.poll_at(root));
+    assert!(!inbox.poll_at(root));
+    assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(), 1);
+    let mut restarted = Inbox::default();
+    assert!(restarted.poll_at(root));
+    assert!(matches!(restarted.take(), Some(Import::Video { .. })));
+    assert!(!restarted.poll_at(root));
 }
 
 #[test]
@@ -318,6 +438,7 @@ fn native_protocol_accepts_public_links_only() {
         assert!(read_message(wire(raw).as_slice()).is_ok());
     }
     for raw in [
+        r#"{"mode":"show"}"#,
         r#"{"mode":"local","path":"/test.torrent"}"#,
         r#"{"mode":"direct","links":["file:///secret"]}"#,
         r#"{"mode":"video","url":"https://example.net","exec":"anything"}"#,
@@ -326,6 +447,23 @@ fn native_protocol_accepts_public_links_only() {
         assert!(read_message(wire(raw).as_slice()).is_err());
     }
     assert!(read_message(&u32::MAX.to_ne_bytes()[..]).is_err());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn second_launch_restores_the_profile_owner_only() {
+    let root = tempfile::tempdir().unwrap();
+    let (_owner, _) = Store::open(root.path()).unwrap();
+    let error = Store::open(root.path()).err().unwrap();
+    assert!(reopen(root.path(), &error));
+    assert!(!reopen(root.path(), &anyhow::anyhow!("invalid library")));
+    let inbox = fs::read_dir(root.path().join("inbox"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(inbox.len(), 1);
+    let request: Import = serde_json::from_slice(&fs::read(inbox[0].path()).unwrap()).unwrap();
+    assert!(matches!(request, Import::Show));
 }
 
 #[test]

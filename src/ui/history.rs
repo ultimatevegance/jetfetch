@@ -40,7 +40,9 @@ impl History {
             }
             rows.push((i, task.id));
             if task.status == Status::Complete {
-                completed.push(task.id);
+                if !task.seeding() {
+                    completed.push(task.id);
+                }
                 bytes = bytes.saturating_add(task.total);
             }
         }
@@ -165,13 +167,10 @@ impl Downloader {
                     .flex_1()
                     .pb(px(70.))
                     .gap_3()
-                    .child(
-                        center()
-                            .size(px(70.))
-                            .rounded(px(23.))
-                            .bg(p.tint)
-                            .child(icon(Icon::Calendar, 32., p.blue)),
-                    )
+                    .child(artwork(
+                        if no_record { Art::History } else { Art::Search },
+                        if compact { 192. } else { 232. },
+                    ))
                     .child(
                         text(
                             if no_record {

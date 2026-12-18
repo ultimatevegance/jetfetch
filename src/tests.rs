@@ -1,3 +1,7 @@
+mod queue;
+mod seeding;
+mod settings;
+
 use super::{
     model::*,
     worker::{Command, Event, Worker},
@@ -16,11 +20,12 @@ use std::{
 };
 use tempfile::tempdir;
 
-fn batch(dir: &Path, links: &str) -> Batch {
+pub(crate) fn batch(dir: &Path, links: &str) -> Batch {
     Batch {
         links: links.into(),
         directory: dir.into(),
         paused: false,
+        scheduled_at: None,
         mirrors: false,
         torrent: None,
         video: None,
@@ -155,9 +160,9 @@ fn wait_for(rx: &async_channel::Receiver<Event>, ready: impl Fn(&Library) -> boo
         match rx.try_recv() {
             Ok(Event::Snapshot(state)) => {
                 if ready(&state) {
-                    return state;
+                    return *state;
                 }
-                last = state;
+                last = *state;
             }
             Ok(Event::Progress(updates)) => {
                 last.apply_progress(updates);
@@ -334,7 +339,13 @@ fn local_video_fixture() {
         ("jet.mp4", Quality::Mp3),
         ("caption.html", Quality::Best),
     ] {
-        let preview = inspect(&format!("{base}/{name}"), false, &AtomicBool::new(false)).unwrap();
+        let preview = inspect(
+            &format!("{base}/{name}"),
+            false,
+            &AtomicBool::new(false),
+            "",
+        )
+        .unwrap();
         assert!(preview.choices.contains(&q), "{preview:?}");
         let mut input = batch(dir.path(), &preview.url);
         input.video = Some(q);
@@ -357,6 +368,7 @@ fn local_video_fixture() {
         &format!("{base}/series.html"),
         true,
         &AtomicBool::new(false),
+        "",
     )
     .unwrap();
     assert_eq!(preview.clips.len(), 2, "{preview:?}");
@@ -419,7 +431,7 @@ fn local_video_fixture() {
     handle.join().unwrap();
 }
 
-fn metainfo(name: &str, payload: &[u8], url: &str) -> Vec<u8> {
+pub(crate) fn metainfo(name: &str, payload: &[u8], url: &str) -> Vec<u8> {
     use sha1::{Digest, Sha1};
     let mut info = format!(
         "d6:lengthi{}e4:name{}:{name}12:piece lengthi65536e6:pieces{}:",
@@ -487,10 +499,24 @@ fn multi_file_torrent_publishes_only_selected_files() {
     fs::write(stage.join("a"), b"a").unwrap();
     fs::write(stage.join("b"), b"bb").unwrap();
     fs::create_dir(dir.path().join("test")).unwrap();
+    task.gid = Some("live-seed".into());
+    let peer = task.peer.as_mut().unwrap();
+    peer.seed_started = Some(timestamp());
+    peer.bitfield = "80".into();
+    peer.uploaded = 3;
+    assert_eq!(peer.progress(3, 3), (1, 1));
+    peer.selected = vec![2];
+    assert_eq!(peer.progress(3, 3), (2, 2));
+    peer.selected = vec![1];
     task.publish(&mut lib.reserved()).unwrap();
+    // Both files occupy one piece. Only the selected byte counts as saved.
+    assert_eq!(task.done, 1);
+    assert_eq!(task.peer.as_ref().unwrap().share_ratio(task.done), Some(1.));
     assert_eq!(task.name, "test (1)");
     assert_eq!(fs::read(task.path().join("a")).unwrap(), b"a");
     assert!(!task.path().join("b").exists());
+    fs::write(task.path().join("a"), b"edited").unwrap();
+    assert_eq!(fs::read(stage.join("a")).unwrap(), b"a");
 }
 
 #[test]
@@ -617,7 +643,11 @@ fn range_benchmark() {
         input.checksum = CHECKSUM.into();
         let mut task = lib.prepare(input).unwrap().remove(0);
         let start = Instant::now();
-        let id = engine.start(&task, count).unwrap();
+        let settings = Settings {
+            connections: count,
+            ..lib.settings.clone()
+        };
+        let id = engine.start(&mut task, &settings).unwrap();
         let mut peak = 0;
         loop {
             assert!(start.elapsed() < Duration::from_secs(60));
@@ -725,11 +755,24 @@ fn history_survives_statistics_retention_and_old_profiles() {
     let file = dir.path().join("library.json");
     let mut json = serde_json::to_value(&loaded).unwrap();
     json["tasks"][0].as_object_mut().unwrap().remove("finished");
+    for key in ["retry_limit", "proxy", "trackers", "seeding"] {
+        json["settings"].as_object_mut().unwrap().remove(key);
+    }
     fs::write(file, serde_json::to_vec(&json).unwrap()).unwrap();
     drop(store);
     let (_, old_layout) = Store::open(dir.path()).unwrap();
     assert_eq!(old_layout.tasks[0].history_time(), old - 30);
     assert_eq!(old_layout.tasks[0].finished, None);
+    assert_eq!(old_layout.settings.retry_limit, 3);
+    assert!(old_layout.settings.proxy.is_empty());
+    assert!(old_layout.settings.trackers.is_empty());
+    assert!(!old_layout.settings.seeding.enabled());
+    assert!(
+        old_layout
+            .tasks
+            .iter()
+            .all(|d| d.retry.is_none() && d.scheduled_at.is_none())
+    );
 }
 
 #[test]

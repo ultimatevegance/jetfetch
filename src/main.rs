@@ -6,12 +6,16 @@ mod feeds;
 mod history;
 mod i18n;
 mod model;
+mod proxy;
 mod publication;
 mod runtime;
+mod schedule;
+mod search;
 #[cfg(test)]
 mod tests;
 mod torrent;
 mod ui;
+mod update;
 mod video;
 mod worker;
 
@@ -23,14 +27,18 @@ use worker::{Command, Worker};
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, name: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match name {
-            "mark.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/mark.svg")))),
-            "inbox.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/inbox.svg")))),
-            _ => gpui_kit::assets::AllAssets.load(name),
+        let path = match name {
+            // The input component requests its clear button by kit path.
+            "icons/x.svg" => ui::icons::Icon::X.path(),
+            _ => name,
+        };
+        match ui::icons::load(path) {
+            Some(svg) => Ok(Some(Cow::Borrowed(svg))),
+            None => gpui_kit::assets::Assets.load(name),
         }
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_kit::assets::AllAssets.list(path)
+        gpui_kit::assets::Assets.list(path)
     }
 }
 
@@ -40,9 +48,19 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let profile = Store::open(&root);
+    #[cfg(any(target_os = "macos", windows))]
+    if let Err(error) = &profile
+        && bridge::reopen(&root, error)
+    {
+        return Ok(());
+    }
     let app = gpui_kit::application().with_assets(Assets);
     #[cfg(target_os = "macos")]
-    app.on_open_urls(bridge::opened);
+    app.on_open_urls(bridge::opened).on_reopen(|cx| {
+        if let Some(window) = cx.windows().first().copied() {
+            let _ = window.update(cx, |_, window, cx| ui::show_window(window, cx));
+        }
+    });
     app.run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| {

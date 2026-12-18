@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::{Theme, ThemeMode};
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -115,6 +116,61 @@ pub fn apply(settings: &Settings, cx: &mut App) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Art {
+    Mark,
+    Inbox,
+    Search,
+    Media,
+    History,
+}
+
+impl Art {
+    fn svg(self) -> &'static [u8] {
+        match self {
+            Self::Mark => include_bytes!("../../assets/mark.svg"),
+            Self::Inbox => include_bytes!("../../assets/inbox.svg"),
+            Self::Search => include_bytes!("../../assets/search.svg"),
+            Self::Media => include_bytes!("../../assets/media.svg"),
+            Self::History => include_bytes!("../../assets/history.svg"),
+        }
+    }
+}
+
+type Rendered = Result<Arc<RenderImage>, ImageCacheError>;
+#[derive(Default)]
+struct ArtCache(HashMap<(Art, DevicePixels), Rendered>);
+
+impl Global for ArtCache {}
+
+pub fn logo(points: f32) -> impl IntoElement {
+    artwork(Art::Mark, points)
+}
+
+pub fn artwork(art: Art, width: f32) -> impl IntoElement {
+    let height = if art == Art::Mark {
+        width
+    } else {
+        width * 0.65
+    };
+    // Rasterize at display resolution so the GPU never has to sample a large
+    // texture down to a tiny mark. All illustrations share a 320×208 canvas.
+    img(move |window: &mut Window, cx: &mut App| {
+        let pixels = |points: f32| DevicePixels((points * window.scale_factor()).round() as i32);
+        let bounds = size(pixels(width), pixels(height));
+        let renderer = cx.svg_renderer();
+        let cache = cx.default_global::<ArtCache>();
+        let image = cache.0.entry((art, bounds.width)).or_insert_with(|| {
+            let svg = renderer.parse_svg(art.svg())?;
+            Ok(renderer.render_parsed(&svg, SvgSize::ExactSize(bounds))?)
+        });
+        Some(image.clone())
+    })
+    .w(px(width))
+    .h(px(height))
+    .flex_shrink_0()
+}
+
 pub fn icon(name: Icon, size: f32, color: Rgba) -> Svg {
     svg()
         .path(name.path())
@@ -203,7 +259,7 @@ pub fn tool(
         .size(px(32.))
         .rounded_full()
         .hover(move |s| s.bg(p.hover))
-        .child(icon(glyph, 17., p.dim))
+        .child(icon(glyph, 18., p.dim))
 }
 
 pub fn drag_bar() -> Div {

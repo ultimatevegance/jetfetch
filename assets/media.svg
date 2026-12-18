@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 208" width="640" height="416" fill="none">
+  <defs>
+    <linearGradient id="case" x1=".15" y1="0" x2=".63" y2="1">
+      <stop stop-color="#cbf4ff"/><stop offset=".6" stop-color="#7bbfff"/><stop offset="1" stop-color="#4378ef"/>
+    </linearGradient>
+    <linearGradient id="screen" x1=".18" y1="0" x2=".75" y2="1">
+      <stop stop-color="#45e6ff"/><stop offset=".39" stop-color="#159eff"/><stop offset=".79" stop-color="#145bfc"/><stop offset="1" stop-color="#4139db"/>
+    </linearGradient>
+    <linearGradient id="surface" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#b8e2ff"/>
+    </linearGradient>
+    <linearGradient id="slide" gradientUnits="userSpaceOnUse" x1="77" y1="134" x2="145" y2="134">
+      <stop stop-color="#b9fcff"/><stop offset="1" stop-color="#43e2de"/>
+    </linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#1062e3" stop-opacity=".35"/><stop offset="1" stop-color="#1062e3" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="159" cy="181" rx="113" ry="17" fill="url(#shadow)"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 124C60 156 58 88 99 79M226 94C269 118 314 75 290 64C267 54 252 118 303 124" stroke="#58a9f3" stroke-opacity=".72" stroke-width="2.4" stroke-dasharray="3 8"/>
+    <circle cx="41" cy="77" r="4" fill="#53a1ff"/>
+    <circle cx="266" cy="150" r="5" stroke="#4ddbe3" stroke-width="3"/>
+    <path d="m46 36 11 9m5-20 6 13m166 1 9-10m-3 21 13-2" stroke="#54b9ff" stroke-width="4"/>
+    <g transform="rotate(9 168 97)">
+      <rect x="92" y="45" width="158" height="111" rx="18" fill="url(#case)" stroke="#67b9ff" stroke-width="2"/>
+      <path d="M101 65H235M101 137H235" stroke="#286cdb" stroke-width="8" stroke-dasharray="6 15"/>
+    </g>
+    <g transform="rotate(-7 145 103)">
+      <rect x="64" y="46" width="167" height="114" rx="19" fill="#1853c9"/>
+      <rect x="64" y="41" width="167" height="114" rx="19" fill="url(#screen)" stroke="#8ce6ff" stroke-width="2"/>
+      <path d="M69 91 122 46H160L69 125Z" fill="#fff" opacity=".13"/>
+      <path d="M77 135H216" stroke="#2060d4" stroke-width="6"/>
+      <path d="M77 134H145" stroke="url(#slide)" stroke-width="5"/>
+      <circle cx="145" cy="134" r="6" fill="white"/>
+      <path d="M137 76Q137 69 144 73L173 91Q179 95 173 100L144 117Q137 121 137 113Z" fill="#125ad4"/>
+      <path d="M137 71Q137 64 144 68L173 86Q179 90 173 95L144 112Q137 116 137 108Z" fill="url(#surface)" stroke="#fff" stroke-width="2"/>
+    </g>
+    <g transform="rotate(9 217 143)">
+      <rect x="186" y="119" width="65" height="56" rx="17" fill="#1869df"/>
+      <rect x="186" y="115" width="65" height="56" rx="17" fill="url(#surface)" stroke="#86caff" stroke-width="1.8"/>
+      <path d="M201 140V147M210 133V154M219 128V159M228 135V152M237 140V147" stroke="#187df8" stroke-width="5"/>
+    </g>
+  </g>
+</svg>

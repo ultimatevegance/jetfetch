@@ -1,4 +1,5 @@
 use super::*;
+mod selection;
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -13,8 +14,10 @@ struct Visible {
 
 pub(super) struct TransferIndex {
     pub(super) active: Vec<usize>,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) seeding: Vec<usize>,
     totals: [usize; 7],
-    counts: [usize; 5],
+    pub(super) counts: [usize; 5],
     fields: OnceCell<Vec<(String, String)>>,
     visible: RefCell<Option<Visible>>,
 }
@@ -23,15 +26,23 @@ impl TransferIndex {
         let mut totals = [0; 7];
         let mut counts = [0; 5];
         let mut active = Vec::new();
+        #[cfg(any(target_os = "macos", windows))]
+        let mut seeding = Vec::new();
         for (i, item) in tasks.iter().enumerate() {
             if item.status == Status::Active {
                 active.push(i);
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            if item.seeding() {
+                seeding.push(i);
             }
             counts[item.status as usize] += 1;
             totals[Category::of(&item.name) as usize] += 1;
         }
         Self {
             active,
+            #[cfg(any(target_os = "macos", windows))]
+            seeding,
             totals,
             counts,
             fields: OnceCell::new(),
@@ -120,11 +131,11 @@ impl Downloader {
                 .justify_start()
                 .h(px(29.))
                 .px(px(12.))
-                .gap(px(if n >= 1000 { 7. } else { 11. }))
+                .gap(px(if n >= 1000 { 5. } else { 9. }))
                 .rounded(px(11.))
                 .when(selected, |s| s.bg(p.tint))
                 .when(!selected, |s| s.hover(move |s| s.bg(p.hover)))
-                .child(icon(glyph, 17., if selected { p.blue } else { color }))
+                .child(icon(glyph, 19., if selected { p.blue } else { color }))
                 .child(
                     text(label, 13.5, fg)
                         .min_w_0()
@@ -161,11 +172,11 @@ impl Downloader {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(1.))
             .child(item(0, Filter::Dashboard, Icon::LayoutDashboard, p.dim, 0))
             .child(item(22, Filter::Media, Icon::Clapperboard, p.dim, 0))
+            .child(item(25, Filter::Torrents, Icon::Search, p.dim, 0))
             .child(item(23, Filter::Feeds, Icon::Rss, p.dim, 0))
-            .child(item(24, Filter::History, Icon::Calendar, p.dim, 0))
+            .child(item(24, Filter::History, Icon::History, p.dim, 0))
             .child(section(t("library")))
             .child(item(
                 1,
@@ -176,7 +187,7 @@ impl Downloader {
             ));
         for (i, (status, glyph)) in [
             (Status::Active, Icon::ArrowDownToLine),
-            (Status::Queued, Icon::Clock3),
+            (Status::Queued, Icon::Clock),
             (Status::Paused, Icon::CirclePause),
             (Status::Complete, Icon::CircleCheck),
             (Status::Failed, Icon::CircleAlert),
@@ -219,7 +230,7 @@ impl Downloader {
                     .when(cfg!(target_os = "macos"), |s| s.pt(px(31.)))
                     .px(px(10.))
                     .gap(px(10.))
-                    .child(img("mark.svg").size(px(32.)))
+                    .child(logo(36.))
                     .child(text("JetFetch", 21., p.ink).font_weight(FontWeight::BOLD)),
             )
             .child(nav)
@@ -232,17 +243,21 @@ impl Downloader {
                     .child(
                         clickable("preferences", t("settings"))
                             .h(px(36.))
-                            .px(px(12.))
-                            .gap(px(10.))
+                            .px(px(if compact { 6. } else { 12. }))
+                            .gap(px(if compact { 6. } else { 10. }))
                             .rounded(px(10.))
                             .hover(move |s| s.bg(p.hover))
-                            .child(icon(Icon::Settings2, 18., p.dim))
+                            .child(icon(Icon::Settings, 19., p.dim))
                             .child(text(t("settings"), 14., p.dim))
                             .on_click(
                                 cx.listener(|app, _, w, cx| app.show(Panel::Settings, w, cx)),
                             ),
                     )
                     .child(spacer())
+                    .child(
+                        tool("about", t("about_title"), Icon::Info, p)
+                            .on_click(cx.listener(|app, _, w, cx| app.about(false, w, cx))),
+                    )
                     .child(
                         tool(
                             "mode",
@@ -259,7 +274,13 @@ impl Downloader {
             )
     }
 
-    pub(super) fn content(&self, p: Palette, compact: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn content(
+        &self,
+        p: Palette,
+        compact: bool,
+        width: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
         if let Some(id) = self.inspected
             && let Some(task) = self
                 .library
@@ -270,7 +291,10 @@ impl Downloader {
             return self.torrent_page(task, p, compact, cx);
         }
         if self.filter == Filter::Feeds {
-            return self.feeds_page(p, compact, cx);
+            return self.feeds_page(p, compact, width, cx);
+        }
+        if self.filter == Filter::Torrents {
+            return self.discovery_page(p, compact, cx);
         }
         if self.filter == Filter::Media {
             return self.media_page(p, compact, cx);
@@ -372,7 +396,10 @@ impl Downloader {
                         12.,
                         p.muted,
                     ))
-                    .on_click(cx.listener(|app, _, w, cx| app.show(Panel::Settings, w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| {
+                        app.show(Panel::Settings, w, cx);
+                        app.options.tab = SettingsTab::Network;
+                    })),
             )
             .child(div().w(px(1.)).h(px(13.)).mx_2().bg(p.line))
             .child(
@@ -437,7 +464,10 @@ impl Downloader {
                 .items_center()
                 .justify_center()
                 .pb_8()
-                .child(img("inbox.svg").w(px(240.)).h(px(163.)))
+                .child(artwork(
+                    if empty { Art::Inbox } else { Art::Search },
+                    if compact { 208. } else { 248. },
+                ))
                 .child(
                     text(
                         if empty {
@@ -498,15 +528,8 @@ impl Downloader {
             Sort::Name => t("alphabetical"),
         };
         let bulk = |label: &'static str, glyph: Icon, pause: bool| {
-            clickable(label, label)
-                .h(px(30.))
-                .px_2()
-                .gap_2()
-                .rounded_lg()
-                .hover(move |s| s.bg(p.hover))
-                .child(icon(glyph, 14., p.dim))
-                .child(text(label, 13., p.dim))
-                .on_click(cx.listener(move |app, _, _, cx| {
+            selection::button(label, label, glyph, p.dim, p).on_click(cx.listener(
+                move |app, _, _, cx| {
                     app.send(
                         if pause {
                             Command::Pause(None)
@@ -515,44 +538,68 @@ impl Downloader {
                         },
                         cx,
                     )
-                }))
+                },
+            ))
+        };
+        let global = no_search && self.filter == Filter::All;
+        let toolbar = if self.selecting {
+            self.selection_bar(&indices, p, compact, cx)
+        } else {
+            row()
+                .w_full()
+                .child(
+                    clickable("sort", t("sort"))
+                        .px_2()
+                        .gap_2()
+                        .child(icon(Icon::ArrowDownWideNarrow, 16., p.muted))
+                        .child(text(sort_label, 13., p.dim))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.sort = match app.sort {
+                                Sort::Recent => Sort::Size,
+                                Sort::Size => Sort::Name,
+                                Sort::Name => Sort::Recent,
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(text(format!("·  {}", indices.len()), 13., p.muted))
+                .child(spacer())
+                .when(
+                    global
+                        && self.index.counts[Status::Active as usize]
+                            + self.index.counts[Status::Queued as usize]
+                            > 0,
+                    |s| s.child(bulk(t("pause_all"), Icon::Pause, true)),
+                )
+                .when(
+                    global && self.index.counts[Status::Paused as usize] > 0,
+                    |s| s.child(bulk(t("resume_all"), Icon::Play, false)),
+                )
+                .child(
+                    selection::button(
+                        "select-tasks",
+                        t("select_tasks"),
+                        Icon::SquareCheck,
+                        p.blue,
+                        p,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.selected.clear();
+                        app.selecting = true;
+                        cx.notify();
+                    })),
+                )
         };
         card(p)
             .flex_1()
             .min_h_0()
             .child(
-                row()
+                toolbar
                     .h(px(54.))
                     .flex_shrink_0()
-                    .px_4()
+                    .px(px(if compact { 8. } else { 16. }))
                     .border_b_1()
-                    .border_color(p.line)
-                    .child(
-                        clickable("sort", t("sort"))
-                            .px_2()
-                            .gap_2()
-                            .child(icon(Icon::ArrowDownWideNarrow, 16., p.muted))
-                            .child(text(sort_label, 13., p.dim))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.sort = match app.sort {
-                                    Sort::Recent => Sort::Size,
-                                    Sort::Size => Sort::Name,
-                                    Sort::Name => Sort::Recent,
-                                };
-                                cx.notify();
-                            })),
-                    )
-                    .child(text(format!("·  {}", indices.len()), 13., p.muted))
-                    .child(spacer())
-                    .when(
-                        self.index.counts[Status::Active as usize]
-                            + self.index.counts[Status::Queued as usize]
-                            > 0,
-                        |s| s.child(bulk(t("pause_all"), Icon::Pause, true)),
-                    )
-                    .when(self.index.counts[Status::Paused as usize] > 0, |s| {
-                        s.child(bulk(t("resume_all"), Icon::Play, false))
-                    }),
+                    .border_color(p.line),
             )
             .child(
                 uniform_list("transfers", indices.len(), move |range, _, cx| {
@@ -577,6 +624,13 @@ impl Downloader {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = task.id;
+        let selecting = self.selecting
+            && matches!(
+                self.filter,
+                Filter::All | Filter::State(_) | Filter::Type(_)
+            );
+        let selected = selecting && self.selected.contains(&id);
+        let seeding = task.seeding();
         let (glyph, color) = p.category(Category::of(&task.name));
         let status = task.status;
         let fg = p.status(status);
@@ -611,8 +665,16 @@ impl Downloader {
             );
         }
         let detail = row()
-            .gap(px(12.))
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(if compact { 8. } else { 12. }))
             .child(text(size, 12., p.muted).flex_shrink_0())
+            .when(seeding, |s| {
+                s.child(text(format!("↑ {}", rate(task.upload)), 12., p.green).flex_shrink_0())
+            })
+            .when_some(task.timing_label(), |s, timing| {
+                s.child(text(timing, 12., p.muted).truncate())
+            })
             .when(self.filter == Filter::History, |s| {
                 let date = crate::history::display_time(task.history_time());
                 let stamp = if task.finished.is_none() {
@@ -620,7 +682,7 @@ impl Downloader {
                 } else {
                     date
                 };
-                s.child(text(stamp, 12., p.muted).flex_shrink_0())
+                s.child(text(stamp, 12., p.muted).truncate())
             })
             .when(status == Status::Active, |s| {
                 s.child(text(rate(task.speed), 12., p.blue))
@@ -647,6 +709,7 @@ impl Downloader {
             Status::Active | Status::Queued => (t("pause"), Icon::Pause),
             Status::Paused => (t("resume"), Icon::Play),
             Status::Failed => (t("retry"), Icon::RotateCw),
+            Status::Complete if seeding => (t("stop_seeding"), Icon::Square),
             Status::Complete => (t("reveal"), Icon::FolderOpen),
         };
         let path = task.path();
@@ -658,7 +721,32 @@ impl Downloader {
             .gap(px(14.))
             .border_b_1()
             .border_color(p.line)
-            .hover(move |s| s.bg(p.subtle))
+            .when(!selected, |s| s.hover(move |s| s.bg(p.subtle)))
+            .when(selecting, |s| {
+                s.role(Role::Button)
+                    .aria_label(task.name.clone())
+                    .aria_selected(selected)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.border_1().border_color(p.blue))
+                    .cursor_pointer()
+                    .when(selected, |s| s.bg(p.tint))
+                    .child(icon(
+                        if selected {
+                            Icon::SquareCheck
+                        } else {
+                            Icon::Square
+                        },
+                        19.,
+                        if selected { p.blue } else { p.muted },
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.selecting && !app.selected.remove(&id) {
+                            app.selected.insert(id);
+                        }
+                        cx.notify();
+                    }))
+            })
             .child(category_icon)
             .child(info.child(detail))
             .child(
@@ -667,7 +755,8 @@ impl Downloader {
                     .items_end()
                     .gap_1()
                     .child(
-                        text(status.label(), 12., fg)
+                        text(task.state_label(), 12., fg)
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::MEDIUM)
                             .px(px(10.))
                             .py(px(3.))
@@ -678,26 +767,30 @@ impl Downloader {
                         s.child(text(format!("{:.1}%", percent * 100.), 12., p.muted))
                     }),
             )
-            .child(
-                row()
-                    .gap(px(3.))
-                    .child(
-                        tool(format!("action-{id}"), label, action, p).on_click(cx.listener(
-                            move |app, _, _, cx| match status {
+            .when(!selecting, |s| {
+                s.child(
+                    row()
+                        .gap(px(3.))
+                        .child(tool(format!("action-{id}"), label, action, p).on_click(
+                            cx.listener(move |app, _, _, cx| match status {
+                                Status::Complete if seeding => {
+                                    app.send(Command::StopSeeding(id), cx)
+                                }
                                 Status::Complete if path.exists() => cx.reveal_path(&path),
                                 Status::Complete => app.message(t("missing_file"), cx),
                                 Status::Active | Status::Queued => {
                                     app.send(Command::Pause(Some(id)), cx)
                                 }
                                 _ => app.send(Command::Resume(Some(id)), cx),
-                            },
-                        )),
-                    )
-                    .child(
-                        tool(format!("details-{id}"), t("details"), Icon::Ellipsis, p).on_click(
-                            cx.listener(move |app, _, w, cx| app.show(Panel::Details(id), w, cx)),
+                            }),
+                        ))
+                        .child(
+                            tool(format!("details-{id}"), t("details"), Icon::Ellipsis, p)
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    app.show(Panel::Details(id), w, cx)
+                                })),
                         ),
-                    ),
-            )
+                )
+            })
     }
 }

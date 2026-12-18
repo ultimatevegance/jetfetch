@@ -3,15 +3,27 @@ use crate::torrent::{PeerTask, Torrent, bit};
 use std::sync::Arc;
 
 impl Downloader {
-    pub(super) fn torrent_form(&self, meta: &Torrent, p: Palette, cx: &Context<Self>) -> Div {
-        let selected = meta.files.iter().filter(|f| f.selected).count();
-        let total: u64 = meta
+    pub(super) fn torrent_form(
+        &self,
+        meta: &Torrent,
+        p: Palette,
+        short: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let rows: Vec<_> = meta
             .files
             .iter()
-            .filter(|f| f.selected)
-            .map(|f| f.length)
-            .sum();
-        let all = selected == meta.files.len();
+            .enumerate()
+            .filter_map(|(i, file)| (!file.padding).then_some(i))
+            .collect();
+        let (selected, total) = rows
+            .iter()
+            .map(|&i| &meta.files[i])
+            .filter(|file| file.selected)
+            .fold((0, 0), |(count, bytes), file| {
+                (count + 1, bytes + file.length)
+            });
+        let all = selected == rows.len();
         let view = cx.entity();
         col()
             .gap_2()
@@ -40,7 +52,7 @@ impl Downloader {
                         format!(
                             "{}  {selected}/{}  ·  {}",
                             t("bt_files"),
-                            meta.files.len(),
+                            rows.len(),
                             bytes(total)
                         ),
                         13.,
@@ -57,7 +69,7 @@ impl Downloader {
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(meta) = app.torrent.as_mut() {
                                     for f in &mut Arc::make_mut(meta).files {
-                                        f.selected = !all;
+                                        f.selected = !all && !f.padding;
                                     }
                                 }
                                 cx.notify();
@@ -65,13 +77,14 @@ impl Downloader {
                     ),
             )
             .child(
-                uniform_list("torrent-picker", meta.files.len(), move |range, _, cx| {
+                uniform_list("torrent-picker", rows.len(), move |range, _, cx| {
                     view.update(cx, |app, cx| {
                         let Some(meta) = &app.torrent else {
                             return Vec::new();
                         };
                         range
                             .filter_map(|i| {
+                                let i = *rows.get(i)?;
                                 let f = meta.files.get(i)?;
                                 Some(
                                     clickable(("torrent-file", i), f.path.display().to_string())
@@ -96,8 +109,11 @@ impl Downloader {
                                         )
                                         .child(text(bytes(f.length), 12., p.muted))
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            if let Some(meta) = &mut app.torrent {
-                                                let f = &mut Arc::make_mut(meta).files[i];
+                                            if let Some(meta) = &mut app.torrent
+                                                && let Some(f) =
+                                                    Arc::make_mut(meta).files.get_mut(i)
+                                                && !f.padding
+                                            {
                                                 f.selected = !f.selected;
                                             }
                                             cx.notify();
@@ -107,7 +123,7 @@ impl Downloader {
                             .collect()
                     })
                 })
-                .h(px(164.))
+                .h(px(if short { 98. } else { 164. }))
                 .bg(p.subtle)
                 .rounded_lg(),
             )
@@ -122,13 +138,13 @@ impl Downloader {
     ) -> Div {
         let id = task.id;
         let peer = task.peer.as_ref().expect("torrent page");
-        let live = task.status == Status::Active;
+        let live = task.status == Status::Active || task.seeding();
         let done = task.status == Status::Complete;
         let view = cx.entity();
         let status = if live && !peer.ready {
             t("bt_meta")
         } else {
-            task.status.label()
+            task.state_label()
         };
         let mut stats = row().gap_4();
         for (title, value, color) in [
@@ -157,6 +173,12 @@ impl Downloader {
                 p.ink,
             ),
             (t("uploaded"), bytes(peer.uploaded), p.dim),
+            (
+                t("share_ratio"),
+                peer.share_ratio(task.done)
+                    .map_or_else(|| "—".into(), |ratio| format!("{ratio:.2}×")),
+                p.dim,
+            ),
         ] {
             stats = stats.child(
                 col()
@@ -177,6 +199,24 @@ impl Downloader {
             )
             .child(text(t("torrent_detail"), 18., p.ink).font_weight(FontWeight::SEMIBOLD))
             .child(spacer());
+        if task.can_schedule() {
+            buttons = buttons.child(
+                pill("schedule-peer", t("schedule"), p, false)
+                    .child(icon(Icon::Clock, 15., p.blue))
+                    .child(t("schedule"))
+                    .on_click(cx.listener(move |app, _, w, cx| app.schedule_one(id, w, cx))),
+            );
+        }
+        if task.publishing() && task.gid.is_some() {
+            buttons = buttons.child(
+                pill("stop-peer", t("stop_seeding"), p, false)
+                    .child(icon(Icon::Square, 14., p.red))
+                    .child(t("stop_seeding"))
+                    .on_click(
+                        cx.listener(move |app, _, _, cx| app.send(Command::StopSeeding(id), cx)),
+                    ),
+            );
+        }
         if !done {
             let pending = task.status.pending();
             let action = if pending {
@@ -200,6 +240,17 @@ impl Downloader {
             ));
         } else {
             let path = task.path();
+            if task.seeding() {
+                buttons =
+                    buttons.child(
+                        pill("stop-peer", t("stop_seeding"), p, false)
+                            .child(icon(Icon::Square, 14., p.red))
+                            .child(t("stop_seeding"))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.send(Command::StopSeeding(id), cx)
+                            })),
+                    );
+            }
             buttons = buttons.child(
                 tool("reveal-peer", t("reveal"), Icon::FolderOpen, p)
                     .on_click(move |_, _, cx| cx.reveal_path(&path)),
@@ -255,71 +306,99 @@ impl Downloader {
                     .child(text(format!("{:.1}%", 100. * task.fraction()), 13., p.blue)),
             )
             .child(stats)
+            .when_some(task.timing_label(), |s, label| {
+                s.child(text(label, 13., p.blue))
+            })
+            .when_some(
+                peer.seed_started
+                    .filter(|_| task.seeding() || task.publishing() && task.gid.is_some()),
+                |s, at| {
+                    let mut parts = vec![format!(
+                        "{} {}",
+                        t("seed_since"),
+                        crate::schedule::clock(at)
+                    )];
+                    if peer.limits.minutes > 0. {
+                        parts.push(format!("{} {}", peer.limits.minutes, t("minutes")));
+                    }
+                    if peer.limits.ratio > 0. {
+                        parts.push(format!("{}×", peer.limits.ratio));
+                    }
+                    s.child(text(parts.join("  ·  "), 12., p.green))
+                },
+            )
             .when_some(task.error.clone(), |s, error| {
                 s.child(text(error, 13., p.red))
             });
-        let files = uniform_list(
-            "torrent-files",
-            peer.manifest.files.len(),
-            move |range, _, cx| {
-                view.read(cx)
-                    .library
-                    .tasks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .and_then(|d| d.peer.as_ref())
-                    .map(|peer| {
-                        range
-                            .filter_map(|i| {
-                                let (name, len) = peer.manifest.files.get(i)?;
-                                let selected = peer.selected.is_empty()
-                                    || peer.selected.binary_search(&(i + 1)).is_ok();
-                                let n = if done && selected {
-                                    *len
-                                } else {
-                                    peer.live.file_bytes.get(i).copied().unwrap_or_default()
-                                };
-                                let f = (n as f32 / (*len).max(1) as f32).min(1.);
-                                Some(
-                                    row()
-                                        .h(px(33.))
-                                        .gap_3()
-                                        .child(icon(Icon::File, 15., p.muted))
-                                        .child(text(name.clone(), 13., p.dim).flex_1().truncate())
-                                        .child(text(bytes(*len), 12., p.muted))
-                                        .child(
-                                            div()
-                                                .w(px(90.))
-                                                .h(px(5.))
-                                                .bg(p.subtle)
-                                                .rounded_full()
-                                                .child(
-                                                    div()
-                                                        .w(relative(f))
-                                                        .h_full()
-                                                        .rounded_full()
-                                                        .bg(p.green),
-                                                ),
+        // Only validated padding can start with a dot. Keep RPC file offsets
+        // intact even when the details list skips those rows.
+        let rows: Vec<_> = peer
+            .manifest
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, _))| (!name.starts_with('.')).then_some(i))
+            .collect();
+        let file_count = rows.len();
+        let files = uniform_list("torrent-files", file_count, move |range, _, cx| {
+            view.read(cx)
+                .library
+                .tasks
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.peer.as_ref())
+                .map(|peer| {
+                    range
+                        .filter_map(|i| {
+                            let i = *rows.get(i)?;
+                            let (name, len) = peer.manifest.files.get(i)?;
+                            let selected = peer.selected.is_empty()
+                                || peer.selected.binary_search(&(i + 1)).is_ok();
+                            let n = if done && selected {
+                                *len
+                            } else {
+                                peer.live.file_bytes.get(i).copied().unwrap_or_default()
+                            };
+                            let f = (n as f32 / (*len).max(1) as f32).min(1.);
+                            Some(
+                                row()
+                                    .h(px(33.))
+                                    .gap_3()
+                                    .child(icon(Icon::File, 15., p.muted))
+                                    .child(text(name.clone(), 13., p.dim).flex_1().truncate())
+                                    .child(text(bytes(*len), 12., p.muted))
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .h(px(5.))
+                                            .bg(p.subtle)
+                                            .rounded_full()
+                                            .child(
+                                                div()
+                                                    .w(relative(f))
+                                                    .h_full()
+                                                    .rounded_full()
+                                                    .bg(p.green),
+                                            ),
+                                    )
+                                    .child(
+                                        text(
+                                            if selected {
+                                                format!("{:.0}%", f * 100.)
+                                            } else {
+                                                t("bt_deselect").into()
+                                            },
+                                            12.,
+                                            p.dim,
                                         )
-                                        .child(
-                                            text(
-                                                if selected {
-                                                    format!("{:.0}%", f * 100.)
-                                                } else {
-                                                    t("bt_deselect").into()
-                                                },
-                                                12.,
-                                                p.dim,
-                                            )
-                                            .w(px(56.)),
-                                        ),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            },
-        )
+                                        .w(px(56.)),
+                                    ),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
         .flex_1()
         .min_h_0();
         col()
@@ -341,17 +420,87 @@ impl Downloader {
                     .child(
                         row()
                             .child(
-                                text(
-                                    format!("{}  ·  {}", t("files"), peer.manifest.files.len()),
-                                    14.,
-                                    p.ink,
-                                )
-                                .font_weight(FontWeight::SEMIBOLD),
+                                segments(p)
+                                    .child(
+                                        segment(
+                                            "bt-files",
+                                            format!("{} · {}", t("files"), file_count),
+                                            !self.show_trackers,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|app, _, _, cx| {
+                                                app.show_trackers = false;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        segment(
+                                            "bt-trackers",
+                                            t("trackers"),
+                                            self.show_trackers,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|app, _, _, cx| {
+                                                app.show_trackers = true;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             )
                             .child(spacer())
-                            .child(text(format!("BTIH   {}", peer.hash), 11., p.muted)),
+                            .when(!self.show_trackers, |s| {
+                                s.child(
+                                    text(format!("BTIH   {}", peer.hash), 11., p.muted).truncate(),
+                                )
+                            })
+                            .when(self.show_trackers, |s| {
+                                s.child(
+                                    clickable("edit-trackers", t("manage_trackers"))
+                                        .gap_1()
+                                        .child(icon(Icon::Settings, 15., p.blue))
+                                        .child(text(t("manage_trackers"), 13., p.blue))
+                                        .on_click(cx.listener(|app, _, w, cx| {
+                                            app.show(Panel::Settings, w, cx);
+                                            app.options.tab = SettingsTab::Torrents;
+                                        })),
+                                )
+                            }),
                     )
-                    .child(files),
+                    .when(!self.show_trackers, |s| s.child(files))
+                    .when(self.show_trackers, |s| {
+                        let mut list = col()
+                            .id("tracker-hosts")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .gap_2()
+                            .pt_2();
+                        let hint = if !peer.ready {
+                            t("tracker_pending")
+                        } else if peer.manifest.private {
+                            t("tracker_private")
+                        } else {
+                            t("tracker_hosts")
+                        };
+                        list = list.child(text(hint, 12., p.muted));
+                        for (hosts, label) in [
+                            (&peer.manifest.tracker_hosts, t("tracker_builtin")),
+                            (&peer.extra_hosts, t("tracker_added")),
+                        ] {
+                            for host in hosts {
+                                list = list.child(
+                                    row()
+                                        .gap_2()
+                                        .child(text(host.clone(), 13., p.ink).flex_1().truncate())
+                                        .child(text(label, 12., p.muted)),
+                                );
+                            }
+                        }
+                        s.child(list)
+                    }),
             )
     }
 }

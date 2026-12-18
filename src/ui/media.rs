@@ -108,8 +108,9 @@ impl Downloader {
         self.media.error = None;
         self.media.progress = 0;
         let (tx, rx) = async_channel::unbounded();
+        let proxy = self.library.settings.proxy.clone();
         let task = cx.background_executor().spawn(async move {
-            let result = runtime::install(&packages, &flag, |percent| {
+            let result = runtime::install(&packages, &flag, &proxy, |percent| {
                 let _ = tx.try_send(percent);
             });
             (result, Paths::discover(), flag.load(Ordering::Relaxed))
@@ -243,9 +244,10 @@ impl Downloader {
         let flag = Arc::new(AtomicBool::new(false));
         self.media.request = Some(flag.clone());
         let request = flag.clone();
+        let proxy = self.library.settings.proxy.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { video::inspect(&raw, playlist, &request) });
+            .spawn(async move { video::inspect(&raw, playlist, &request, &proxy) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             if flag.load(Ordering::Relaxed) {
@@ -267,7 +269,7 @@ impl Downloader {
         cx.notify();
     }
 
-    pub(super) fn add_media(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_media(&mut self, scheduled_at: Option<u64>, cx: &mut Context<Self>) {
         let Some(item) = self.media.preview.as_ref() else {
             return;
         };
@@ -283,7 +285,11 @@ impl Downloader {
             .cloned()
             .collect();
         if list && clips.is_empty() {
-            self.message(t("clips_select"), cx);
+            if self.panel.is_some() {
+                self.error = Some(t("clips_select").into());
+            } else {
+                self.message(t("clips_select"), cx);
+            }
             return;
         }
         self.submitting = true;
@@ -308,6 +314,7 @@ impl Downloader {
                 checksum: String::new(),
                 directory: self.media.directory.clone(),
                 paused: false,
+                scheduled_at,
                 mirrors: false,
                 torrent: None,
                 video: Some(quality),
@@ -650,10 +657,18 @@ impl Downloader {
                             .truncate(),
                         )
                         .child(
+                            pill("schedule-media", t("schedule"), p, false)
+                                .child(icon(Icon::Clock, 16., p.blue))
+                                .child(t("schedule"))
+                                .on_click(cx.listener(|app, _, w, cx| {
+                                    app.show(Panel::ScheduleMedia, w, cx)
+                                })),
+                        )
+                        .child(
                             pill("save-media", t("start"), p, true)
                                 .child(icon(Icon::ArrowDownToLine, 16., rgb(0xffffff)))
                                 .child(t("start"))
-                                .on_click(cx.listener(|app, _, _, cx| app.add_media(cx))),
+                                .on_click(cx.listener(|app, _, _, cx| app.add_media(None, cx))),
                         ),
                 )
         } else {
@@ -661,14 +676,8 @@ impl Downloader {
                 .w_full()
                 .items_center()
                 .gap_3()
-                .pt(px(if compact { 45. } else { 74. }))
-                .child(
-                    center()
-                        .size(px(68.))
-                        .rounded(px(23.))
-                        .bg(p.tint)
-                        .child(icon(Icon::Clapperboard, 32., p.blue)),
-                )
+                .pt(px(if compact { 10. } else { 32. }))
+                .child(artwork(Art::Media, if compact { 176. } else { 224. }))
                 .child(
                     text(
                         if busy {

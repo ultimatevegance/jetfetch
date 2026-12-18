@@ -1,39 +1,58 @@
 //! Serialized queue ownership. The GPUI event loop never waits for downloads or disk I/O.
+mod aria;
+mod publishing;
+mod queue;
+
 use crate::i18n::t;
 use crate::{
     engine::Engine,
-    model::{Batch, Library, Settings, Status, Store},
+    model::{Batch, Cleanup, Download, Library, Settings, Status, Store, timestamp},
+    schedule::Retry,
 };
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
+#[derive(Clone, Copy)]
+pub enum BulkAction {
+    Pause,
+    Resume,
+    Retry,
+    Remove,
+    Schedule(Option<u64>),
+}
+
 pub enum Command {
     Add(Batch),
     Pause(Option<Uuid>),
     Resume(Option<Uuid>),
     Remove(Uuid),
-    ClearCompleted(std::collections::HashSet<Uuid>),
+    Bulk(BulkAction, HashSet<Uuid>),
+    StopSeeding(Uuid),
+    ClearCompleted(HashSet<Uuid>),
     Export(Vec<Uuid>, std::path::PathBuf),
     Prioritize(Uuid),
     Inspect(Option<Uuid>),
     Configure(Settings),
+    Subscribe(String),
+    Unsubscribe(String),
     Reconnect,
     Quit,
 }
 
 pub enum Event {
-    Snapshot(Library),
+    Snapshot(Box<Library>),
     Progress(Vec<(usize, crate::model::Download)>),
     Engine(Option<String>),
     Added(usize),
     Cleared(usize),
+    Changed(usize),
     Exported,
     Saved,
     Error(String),
@@ -42,18 +61,35 @@ pub enum Event {
 pub type Client = mpsc::Sender<Command>;
 
 pub struct Worker {
-    store: Store,
     library: Library,
     engine: Option<Engine>,
     events: Sender<Event>,
     last_save: Instant,
     needs_flush: bool,
-    pending_cleanup: Vec<crate::model::Download>,
+    cleanup_failed: bool,
+    publisher: Option<publishing::Publisher>,
     inspect: Option<Uuid>,
     videos: HashMap<Uuid, crate::video::Job>,
+    // Release the profile lock last, even on an unexpected return.
+    store: Store,
 }
 
 impl Worker {
+    fn new(store: Store, library: Library, events: Sender<Event>) -> Self {
+        Self {
+            store,
+            library,
+            engine: None,
+            events,
+            last_save: Instant::now(),
+            needs_flush: false,
+            cleanup_failed: false,
+            publisher: None,
+            inspect: None,
+            videos: HashMap::new(),
+        }
+    }
+
     pub fn spawn(
         store: Store,
         library: Library,
@@ -61,29 +97,16 @@ impl Worker {
         let (tx, commands) = mpsc::channel();
         let (events, rx) = async_channel::unbounded();
         let handle = thread::spawn(move || {
-            let mut worker = Self {
-                store,
-                library,
-                engine: None,
-                events,
-                last_save: Instant::now(),
-                needs_flush: false,
-                pending_cleanup: Vec::new(),
-                inspect: None,
-                videos: HashMap::new(),
-            };
+            let mut worker = Self::new(store, library, events);
+            worker.retire_seeds();
             worker.connect();
-            if worker.library.tasks.iter().any(|t| t.status.pending()) {
+            if !worker.library.cleanup.is_empty()
+                || worker.library.tasks.iter().any(|t| t.status.pending())
+            {
                 worker.refresh(true);
             }
             loop {
-                let busy = worker.library.tasks.iter().any(|t| t.status.pending());
-                let period = if busy {
-                    Duration::from_millis(500)
-                } else {
-                    Duration::from_secs(5)
-                };
-                match commands.recv_timeout(period) {
+                match commands.recv_timeout(worker.wait_period()) {
                     Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Ok(Command::Inspect(id)) => worker.inspect = id,
                     Ok(Command::Export(ids, path)) => {
@@ -105,25 +128,70 @@ impl Worker {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if worker.engine.as_mut().is_some_and(Engine::stopped) {
                             worker.disconnect(t("engine_exit").into());
-                        } else if busy && (worker.engine.is_some() || !worker.videos.is_empty()) {
+                        } else if worker.has_work() {
                             worker.refresh(false);
-                        } else if worker.needs_flush
+                        } else if (worker.needs_flush || !worker.library.cleanup.is_empty())
                             && worker.last_save.elapsed() >= Duration::from_secs(5)
                         {
                             // Retry transient disk errors even after the last job finishes.
-                            let _ = worker.save();
+                            if worker.needs_flush {
+                                let _ = worker.save();
+                            } else {
+                                worker.cleanup_committed();
+                            }
                         }
                     }
                 }
             }
-            let _ = worker.save();
-            drop(worker.engine.take());
+            worker.shutdown();
         });
         (tx, rx, handle)
     }
 
+    fn shutdown(&mut self) {
+        self.videos.clear();
+        drop(self.engine.take());
+        self.cancel_publication();
+        self.retire_seeds();
+        if self.save().is_ok() && self.needs_flush {
+            let _ = self.store.save(&self.library);
+        }
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.events.try_send(event);
+    }
+
+    fn has_work(&self) -> bool {
+        let now = timestamp();
+        self.library.tasks.iter().any(|t| {
+            t.status == Status::Active
+                || t.seeding()
+                || (t.due(now) && (self.engine.is_some() || t.video.is_some()))
+        })
+    }
+
+    fn wait_period(&self) -> Duration {
+        // A future start alone should not cause progress polls or writes to
+        // the library. Recheck the wall clock at least every five seconds.
+        let now = timestamp();
+        let mut wait = 5;
+        for task in &self.library.tasks {
+            if task.status == Status::Active || task.seeding() {
+                return Duration::from_millis(500);
+            }
+            if task.status == Status::Queued && (self.engine.is_some() || task.video.is_some()) {
+                let at = task
+                    .scheduled_at
+                    .or_else(|| task.retry.map(|r| r.at))
+                    .unwrap_or(0);
+                if at <= now {
+                    return Duration::from_millis(500);
+                }
+                wait = wait.min(at - now);
+            }
+        }
+        Duration::from_secs(wait)
     }
 
     fn connect(&mut self) {
@@ -141,18 +209,24 @@ impl Worker {
 
     fn disconnect(&mut self, message: String) {
         self.emit(Event::Engine(Some(message)));
+        drop(self.engine.take());
+        self.retire_seeds();
         for task in &mut self.library.tasks {
             if task.video.is_some() {
                 continue;
             }
             task.gid = None;
             task.speed = 0;
-            if task.status == Status::Active {
+            task.upload = 0;
+            task.connections = 0;
+            if task.status == Status::Active && !task.publishing() {
                 task.status = Status::Queued;
             }
         }
-        self.emit(Event::Snapshot(self.library.clone()));
-        drop(self.engine.take());
+        if let Err(error) = self.save() {
+            self.emit(Event::Error(format!("{error:#}")));
+        }
+        self.emit(Event::Snapshot(Box::new(self.library.clone())));
     }
 
     fn apply(&mut self, cmd: Command) -> Result<Option<Event>> {
@@ -171,41 +245,32 @@ impl Worker {
                 }
                 return Ok(Some(Event::Added(n)));
             }
-            Command::Pause(id) => {
-                for task in &mut self.library.tasks {
-                    if task.status.pending() && id.is_none_or(|id| id == task.id) {
-                        if task.status == Status::Active
-                            && let Some(gid) = &task.gid
-                        {
-                            self.engine
-                                .as_ref()
-                                .context(t("disconnected"))?
-                                .pause(gid)?;
-                        }
-                        self.videos.remove(&task.id);
-                        task.status = Status::Paused;
-                        task.speed = 0;
-                    }
-                }
-            }
+            Command::Pause(id) => self.pause(|task| id.is_none_or(|id| id == task.id))?,
             Command::Resume(id) => {
-                for task in &mut self.library.tasks {
-                    if id.is_none_or(|id| id == task.id)
-                        && (task.status == Status::Paused
-                            || (id.is_some() && task.status == Status::Failed))
-                    {
-                        task.status = Status::Queued;
-                        task.finished = None;
-                        task.error = None;
-                    }
+                self.resume(|task| id.map_or(task.status == Status::Paused, |id| id == task.id))
+            }
+            Command::Bulk(action, ids) => return self.bulk(action, &ids),
+            Command::StopSeeding(id) => {
+                if let Some(task) = self
+                    .library
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == id && (t.seeding() || t.publishing() && t.gid.is_some()))
+                {
+                    self.engine
+                        .as_ref()
+                        .context(t("disconnected"))?
+                        .remove(task.gid.as_deref().expect("seeding gid"))?;
+                    // The refresh below collects the final uploaded byte count.
                 }
             }
             Command::ClearCompleted(ids) => {
                 // The confirmation captured exact IDs. A download that finishes
                 // while the dialog is open must still be visible afterwards.
                 let mut next = self.library.clone();
-                next.tasks
-                    .retain(|d| d.status != Status::Complete || !ids.contains(&d.id));
+                next.tasks.retain(|d| {
+                    d.status != Status::Complete || d.seeding() || !ids.contains(&d.id)
+                });
                 let count = self.library.tasks.len() - next.tasks.len();
                 self.store.save(&next).context(t("save_error"))?;
                 self.library = next;
@@ -213,36 +278,7 @@ impl Worker {
                 return Ok(Some(Event::Cleared(count)));
             }
             Command::Remove(id) => {
-                let index = self
-                    .library
-                    .tasks
-                    .iter()
-                    .position(|t| t.id == id)
-                    .context(t("not_found"))?;
-                let task = &self.library.tasks[index];
-                self.videos.remove(&id);
-                if let Some(gid) = &task.gid {
-                    self.engine
-                        .as_ref()
-                        .context(t("disconnected"))?
-                        .remove(gid)?;
-                }
-                let mut removed = self.library.tasks.remove(index);
-                if let Err(error) = self.save() {
-                    // Preserve resumable data if the removal cannot be committed.
-                    removed.gid = None;
-                    if removed.status == Status::Active {
-                        removed.status = Status::Paused;
-                        removed.speed = 0;
-                    }
-                    self.library.tasks.insert(index, removed);
-                    return Err(error);
-                }
-                if removed.status != Status::Complete
-                    && let Err(e) = removed.clean_partial()
-                {
-                    self.emit(Event::Error(format!("{} · {e}", t("cleanup"))));
-                }
+                self.remove_tasks(&HashSet::from([id]))?;
             }
             Command::Prioritize(id) => {
                 if let Some(pos) = self
@@ -255,7 +291,28 @@ impl Worker {
                     self.library.tasks.insert(0, task);
                 }
             }
-            Command::Configure(settings) => {
+            Command::Subscribe(url) => {
+                if !self.library.settings.feeds.contains(&url) {
+                    anyhow::ensure!(self.library.settings.feeds.len() < 24, t("feed_limit"));
+                    crate::video::web_url(&url)?;
+                    self.library.settings.feeds.push(url);
+                    if let Err(err) = self.save() {
+                        self.library.settings.feeds.pop();
+                        return Err(err);
+                    }
+                }
+            }
+            Command::Unsubscribe(url) => {
+                let feeds = self.library.settings.feeds.clone();
+                self.library.settings.feeds.retain(|s| *s != url);
+                if let Err(err) = self.save() {
+                    self.library.settings.feeds = feeds;
+                    return Err(err);
+                }
+            }
+            Command::Configure(mut settings) => {
+                settings.feeds.clone_from(&self.library.settings.feeds);
+                settings.validate()?;
                 if !settings.directory.is_dir() {
                     bail!(t("invalid_directory"));
                 }
@@ -270,6 +327,10 @@ impl Worker {
                     }
                     return Err(error);
                 }
+                let limit = self.library.settings.retry_limit;
+                for task in &mut self.library.tasks {
+                    task.enforce_retry_limit(limit);
+                }
                 return Ok(Some(Event::Saved));
             }
             Command::Reconnect => self.connect(),
@@ -283,100 +344,43 @@ impl Worker {
         self.needs_flush = true;
         self.store.save(&self.library).context(t("save_error"))?;
         self.needs_flush = false;
-        for part in self.pending_cleanup.drain(..) {
-            let _ = part.clean_partial();
-        }
+        self.cleanup_committed();
         Ok(())
     }
 
-    fn refresh(&mut self, force: bool) {
-        let mut dirty = force;
-        let mut published = Vec::new();
-        if let Some(engine) = &self.engine {
-            let ids: Vec<_> = self
-                .library
-                .tasks
-                .iter()
-                .filter(|t| t.status == Status::Active)
-                .filter_map(|t| t.gid.clone())
-                .collect();
-            if !ids.is_empty() {
-                let progress = match engine.poll(&ids) {
-                    Ok(values) => values,
-                    Err(e) => {
-                        self.disconnect(format!("{} · {e}", t("poll_error")));
-                        return;
-                    }
-                };
-                let mut reserved = if progress.iter().any(|p| p.status == "complete") {
-                    self.library.reserved()
-                } else {
-                    Default::default()
-                };
-                let active = self
-                    .library
-                    .tasks
-                    .iter_mut()
-                    .filter(|t| t.status == Status::Active && t.gid.is_some());
-                for (task, p) in active.zip(progress) {
-                    task.total = p.total_length.parse().unwrap_or(0);
-                    task.done = p.completed_length.parse().unwrap_or(0);
-                    task.speed = p.download_speed.parse().unwrap_or(0);
-                    task.upload = p
-                        .upload_speed
-                        .as_deref()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
-                    task.connections = p
-                        .connections
-                        .as_deref()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
-                    if let Some(peer) = &mut task.peer
-                        && peer.ready
-                    {
-                        peer.bitfield = p.bitfield.clone().unwrap_or_default();
-                        peer.uploaded = p
-                            .upload_length
-                            .as_deref()
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        if self.inspect == Some(task.id)
-                            && let Some(gid) = &task.gid
-                            && let Ok(live) = engine.inspect(gid, peer.manifest.count)
-                        {
-                            peer.live = live.into();
-                        }
-                    }
-                    match p.status.as_str() {
-                        "complete" if task.peer.as_ref().is_some_and(|p| !p.ready) => {
-                            if let Err(err) = crate::torrent::Torrent::resolve(task) {
-                                task.fail(format!("{err:#}"));
-                            }
-                        }
-                        "complete" => {
-                            if let Err(e) = task.publish(&mut reserved) {
-                                task.fail(format!("{e:#}"));
-                            } else {
-                                self.library
-                                    .daily
-                                    .entry(crate::model::today().to_string())
-                                    .or_default()
-                                    .record(task);
-                                published.push(task.clone());
-                            }
-                        }
-                        "error" | "removed" => task.fail(p.reason()),
-                        "paused" => {
-                            task.status = Status::Paused;
-                            task.speed = 0;
-                        }
-                        _ => continue,
-                    }
-                    dirty = true;
-                }
+    // Deleting a private stage before the record is durable can destroy the
+    // only resumable copy. Keep failed entries in the next snapshot as well.
+    fn cleanup_committed(&mut self) {
+        self.last_save = Instant::now();
+        let count = self.library.cleanup.len();
+        let mut failure = None;
+        self.library.cleanup.retain(|part| match part.run() {
+            Ok(()) => false,
+            Err(err) => {
+                failure = Some(err);
+                true
             }
+        });
+        self.needs_flush |= self.library.cleanup.len() != count;
+        if let Some(err) = &failure
+            && !self.cleanup_failed
+        {
+            self.emit(Event::Error(format!("{} · {err}", t("cleanup"))));
         }
+        self.cleanup_failed = failure.is_some();
+    }
+
+    fn refresh(&mut self, force: bool) {
+        let mut dirty = match self.poll_aria().and_then(|changed| {
+            self.publish_torrents()
+                .map(|published| changed || published)
+        }) {
+            Ok(changed) => force || changed,
+            Err(e) => {
+                self.disconnect(format!("{} · {e}", t("poll_error")));
+                return;
+            }
+        };
         if !self.videos.is_empty() {
             let mut reserved = None;
             for task in self
@@ -410,10 +414,10 @@ impl Worker {
                         Ok(()) => {
                             self.library
                                 .daily
-                                .entry(crate::model::today().to_string())
+                                .entry(task.completion_day())
                                 .or_default()
                                 .record(task);
-                            published.push(task.clone());
+                            self.library.cleanup.push(Cleanup::from(&*task));
                         }
                         Err(error) => task.fail(format!("{error:#}")),
                     }
@@ -422,27 +426,26 @@ impl Worker {
         }
         {
             let settings = &self.library.settings;
+            let now = timestamp();
             let mut n = self
                 .library
                 .tasks
                 .iter()
-                .filter(|t| t.status == Status::Active)
+                .filter(|t| t.status == Status::Active && !t.publishing())
                 .count();
-            for task in self
-                .library
-                .tasks
-                .iter_mut()
-                .filter(|t| t.status == Status::Queued)
-            {
+            for task in self.library.tasks.iter_mut().filter(|t| t.due(now)) {
                 if n >= settings.parallel as usize {
                     break;
                 }
                 if let Some(q) = task.video {
+                    task.scheduled_at = None;
+                    task.error = None;
                     match crate::video::Job::start(
                         task,
                         q,
                         settings.connections,
                         settings.limit_kib,
+                        &settings.proxy,
                     ) {
                         Ok(job) => {
                             self.videos.insert(task.id, job);
@@ -454,21 +457,48 @@ impl Worker {
                     dirty = true;
                     continue;
                 }
+                // Delivery can be finalized entirely from disk, including on
+                // startup when the engine executable is unavailable.
+                match crate::torrent::Torrent::recover(task) {
+                    Ok(true) => {
+                        self.library.cleanup.push(Cleanup::from(&*task));
+                        self.library
+                            .daily
+                            .entry(task.completion_day())
+                            .or_default()
+                            .record(task);
+                        dirty = true;
+                        continue;
+                    }
+                    Err(err) => {
+                        task.fail(format!("{err:#}"));
+                        dirty = true;
+                        continue;
+                    }
+                    Ok(false) => (),
+                }
                 let Some(engine) = &self.engine else { continue };
-                match engine.start(task, settings.connections) {
+                task.scheduled_at = None;
+                task.error = None;
+                match engine.start(task, settings) {
                     Ok(gid) => {
                         task.gid = Some(gid);
                         task.status = Status::Active;
                         n += 1;
+                    }
+                    Err(e) if e.is::<crate::engine::AmbiguousAdd>() => {
+                        // The engine may have accepted this add before losing
+                        // its response. Stop all producers before staging reuse.
+                        self.disconnect(format!("{e:#}"));
+                        return;
                     }
                     Err(e) => task.fail(format!("{e:#}")),
                 }
                 dirty = true;
             }
         }
-        if !published.is_empty() {
+        if dirty {
             self.library.trim_statistics();
-            self.pending_cleanup.extend(published);
         }
         if (dirty || self.last_save.elapsed() > Duration::from_secs(5))
             && let Err(e) = self.save()
@@ -476,14 +506,14 @@ impl Worker {
             self.emit(Event::Error(format!("{e:#}")));
         }
         if dirty {
-            self.emit(Event::Snapshot(self.library.clone()));
+            self.emit(Event::Snapshot(Box::new(self.library.clone())));
         } else {
             let updates = self
                 .library
                 .tasks
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.status == Status::Active)
+                .filter(|(_, item)| item.status == Status::Active || item.seeding())
                 .map(|(i, item)| (i, item.clone()))
                 .collect::<Vec<_>>();
             if !updates.is_empty() {
@@ -507,31 +537,47 @@ fn failed_commit_keeps_resumable_files_and_retries_cleanup() {
     .unwrap();
     let part = task.part();
     fs::write(&part, b"abc").unwrap();
+    let mut other = task.clone();
+    other.id = Uuid::new_v4();
+    other.name = "other.bin".into();
+    other.url = "https://example.org/other.bin".into();
+    let other_part = other.part();
+    fs::write(&other_part, b"xyz").unwrap();
+    let ids = HashSet::from([id, other.id]);
     library.tasks.push(task);
-    let mut worker = Worker {
-        store,
-        library,
-        engine: None,
-        events: async_channel::unbounded().0,
-        last_save: Instant::now(),
-        needs_flush: false,
-        pending_cleanup: Vec::new(),
-        inspect: None,
-        videos: HashMap::new(),
-    };
+    library.tasks.push(other);
+    let mut worker = Worker::new(store, library, async_channel::unbounded().0);
     // A directory occupying the destination forces persist() to fail even as root.
     let blocked = profile.path().join("library.json");
     fs::create_dir(&blocked).unwrap();
     assert!(worker.apply(Command::Remove(id)).is_err());
+    for action in [
+        BulkAction::Schedule(Some(timestamp() + 3600)),
+        BulkAction::Remove,
+    ] {
+        assert!(worker.apply(Command::Bulk(action, ids.clone())).is_err());
+        assert_eq!(worker.library.tasks.len(), 2);
+        assert!(worker.library.tasks.iter().all(|task| {
+            ids.contains(&task.id) && task.status == Status::Paused && task.scheduled_at.is_none()
+        }));
+    }
     assert_eq!(worker.library.tasks[0].id, id);
     assert_eq!(fs::read(&part).unwrap(), b"abc");
+    assert_eq!(fs::read(&other_part).unwrap(), b"xyz");
     worker.library.tasks[0].complete(3);
-    worker.pending_cleanup.push(worker.library.tasks[0].clone());
+    worker
+        .library
+        .cleanup
+        .push(Cleanup::from(&worker.library.tasks[0]));
     assert!(worker.save().is_err() && worker.needs_flush && part.exists());
     fs::remove_dir(&blocked).unwrap();
     worker.save().unwrap();
-    assert!(!worker.needs_flush && !part.exists());
+    assert!(!part.exists());
+    worker.save().unwrap();
+    assert!(!worker.needs_flush);
     drop(worker);
     let (_, library) = Store::open(profile.path()).unwrap();
     assert_eq!(library.tasks[0].status, Status::Complete);
+    assert_eq!(library.tasks[1].status, Status::Paused);
+    assert_eq!(fs::read(other_part).unwrap(), b"xyz");
 }

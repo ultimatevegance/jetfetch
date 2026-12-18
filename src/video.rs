@@ -280,7 +280,29 @@ impl Preview {
     }
 }
 
-fn command(url: &Url) -> Result<Command> {
+fn configure_proxy(cmd: &mut Command, url: &Url, proxy: &str) -> Result<()> {
+    let proxy = crate::proxy::normalize(proxy)?;
+    if !proxy.is_empty() {
+        cmd.arg("--proxy").arg(&proxy);
+        // Keep subprocesses such as FFmpeg on the same proxy as yt-dlp.
+        for key in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            cmd.env(key, &proxy);
+        }
+        cmd.env_remove("no_proxy").env_remove("NO_PROXY");
+    } else if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        cmd.args(["--proxy", ""]);
+    }
+    Ok(())
+}
+
+fn command(url: &Url, proxy: &str) -> Result<Command> {
     let tools = crate::runtime::Paths::discover();
     let ytdlp = tools.extractor.context(t("video_install"))?;
     ensure!(tools.ffmpeg, t("video_ffmpeg"));
@@ -304,9 +326,7 @@ fn command(url: &Url) -> Result<Command> {
             "--match-filter",
             "!is_live",
         ]);
-    if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
-        cmd.args(["--proxy", ""]);
-    }
+    configure_proxy(&mut cmd, url, proxy)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -352,11 +372,11 @@ pub fn web_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub fn inspect(raw: &str, playlist: bool, cancelled: &AtomicBool) -> Result<Preview> {
+pub fn inspect(raw: &str, playlist: bool, cancelled: &AtomicBool, proxy: &str) -> Result<Preview> {
     let url = web_url(raw)?;
     let mut file = tempfile::tempfile()?;
     let errors = tempfile::tempfile()?;
-    let mut cmd = command(&url)?;
+    let mut cmd = command(&url, proxy)?;
     if playlist {
         cmd.args([
             "--yes-playlist",
@@ -456,9 +476,15 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(task: &Download, quality: Quality, fragments: u8, limit: u32) -> Result<Self> {
+    pub fn start(
+        task: &Download,
+        quality: Quality,
+        fragments: u8,
+        limit: u32,
+        proxy: &str,
+    ) -> Result<Self> {
         let url = web_url(&task.url)?;
-        let mut cmd = command(&url)?;
+        let mut cmd = command(&url, proxy)?;
         quality.options(&mut cmd);
         let errors = tempfile::tempfile()?;
         cmd.stderr(errors.try_clone()?)
@@ -529,4 +555,25 @@ impl Job {
         }
         Ok(false)
     }
+}
+
+#[test]
+fn extractor_proxy_overrides_loopback_only_when_configured() {
+    let local = Url::parse("http://127.0.0.1/media").unwrap();
+    let remote = Url::parse("https://example.org/media").unwrap();
+    let mut cmd = Command::new("yt-dlp");
+    configure_proxy(&mut cmd, &remote, "").unwrap();
+    assert_eq!(cmd.get_args().count(), 0);
+    assert_eq!(cmd.get_envs().count(), 0);
+    configure_proxy(&mut cmd, &local, "").unwrap();
+    assert!(cmd.get_args().eq(["--proxy", ""]));
+
+    let mut cmd = Command::new("yt-dlp");
+    assert!(configure_proxy(&mut cmd, &local, "secret@host:80").is_err());
+    configure_proxy(&mut cmd, &local, "proxy.test:80").unwrap();
+    assert!(cmd.get_args().eq(["--proxy", "http://proxy.test:80"]));
+    assert!(
+        cmd.get_envs()
+            .any(|(key, value)| key.eq_ignore_ascii_case("NO_PROXY") && value.is_none())
+    );
 }

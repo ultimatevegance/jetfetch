@@ -1,5 +1,10 @@
 //! Commit verified data on the destination volume without replacing an existing file.
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tempfile::TempPath;
 
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
@@ -10,7 +15,7 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     match path.persist_noclobber(to) {
         Ok(()) => Ok(()),
         #[cfg(unix)]
-        Err(e) if e.error.kind() == io::ErrorKind::Unsupported => reserved_move(from, to),
+        Err(e) if cannot_link(&e.error) => reserved_move(from, to),
         Err(e) => Err(e.error),
     }
 }
@@ -72,18 +77,63 @@ pub fn file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-pub fn stage_member(from: &Path, to: &Path, expected: u64) -> io::Result<()> {
-    match fs::hard_link(from, to) {
-        // Retain all source files until the entire directory is ready.
-        Err(e) if cannot_link(&e) => copy_member(from, to, expected),
-        result => result,
+pub fn stage_member(
+    from: &Path,
+    to: &Path,
+    expected: u64,
+    independent: bool,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
     }
+    if !independent {
+        match fs::hard_link(from, to) {
+            // Retain all source files until the entire directory is ready.
+            Err(e) if cannot_link(&e) => (),
+            result => return result,
+        }
+    }
+    copy_member(from, to, expected, cancel)
 }
 
-fn copy_member(from: &Path, to: &Path, expected: u64) -> io::Result<()> {
+/// Keep the published file independent of any data still being served by aria2.
+/// Never overwrite another member, even on a case-insensitive destination.
+fn copy_member(from: &Path, to: &Path, expected: u64, cancel: &AtomicBool) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let src = CString::new(from.as_os_str().as_bytes())?;
+        let dst = CString::new(to.as_os_str().as_bytes())?;
+        // APFS can clone the payload without allocating a second full copy.
+        // SAFETY: both C strings are live for the call. clonefile creates
+        // the destination exclusively; CLONE_NOFOLLOW rejects dereferencing
+        // a last-component symlink. Check its type and length before use.
+        const CLONE_NOFOLLOW: u32 = 1;
+        if unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+            let meta = fs::symlink_metadata(to)?;
+            if !meta.is_file() || meta.len() != expected {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(());
+        }
+    }
     let mut src = fs::File::open(from)?;
     let mut dst = fs::File::create_new(to)?;
-    if io::copy(&mut src, &mut dst)? != expected {
+    // Bound cancellation latency on non-cloning filesystems. A single
+    // copy_file_range/sendfile call can otherwise run for the entire payload.
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut remaining = expected;
+    while remaining > 0 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let count = remaining.min(buffer.len() as u64) as usize;
+        src.read_exact(&mut buffer[..count])?;
+        dst.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    if src.read(&mut [0])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     dst.sync_all()
@@ -97,11 +147,12 @@ fn no_replace_fallback_keeps_the_source_on_collisions() {
     fs::write(&from, "input").unwrap();
     fs::write(&dest, "existing").unwrap();
     assert!(move_new(&from, &dest).is_err());
-    assert!(copy_member(&from, &dest, 5).is_err());
+    let cancel = AtomicBool::new(false);
+    assert!(copy_member(&from, &dest, 5, &cancel).is_err());
     assert_eq!(fs::read(&dest).unwrap(), b"existing");
     assert_eq!(fs::read(&from).unwrap(), b"input");
     fs::remove_file(&dest).unwrap();
-    copy_member(&from, &dest, 5).unwrap();
+    copy_member(&from, &dest, 5, &cancel).unwrap();
     assert_eq!(fs::read(&dest).unwrap(), b"input");
     fs::remove_file(&dest).unwrap();
     move_new(&from, &dest).unwrap();

@@ -1,6 +1,7 @@
 use crate::{
     i18n::t,
-    torrent::{self, PeerTask, Torrent},
+    schedule::Retry,
+    torrent::{self, PeerTask, SeedLimits, Torrent},
 };
 use anyhow::{Context, Result, bail, ensure};
 use directories::{ProjectDirs, UserDirs};
@@ -24,8 +25,13 @@ pub struct Settings {
     pub parallel: u8,
     pub connections: u8,
     pub limit_kib: u32,
+    pub proxy: String,
+    pub retry_limit: u8,
+    pub trackers: Vec<String>,
+    pub seeding: SeedLimits,
     pub dark: bool,
     pub feeds: Vec<String>,
+    pub search_sources: Vec<crate::search::Source>,
     pub language: crate::i18n::Language,
     /// Percentage of the desktop visible through the window tint. Zero is opaque.
     pub glass: u8,
@@ -41,11 +47,32 @@ impl Default for Settings {
             parallel: 3,
             connections: 8,
             limit_kib: 0,
+            proxy: String::new(),
+            retry_limit: 3,
+            trackers: Vec::new(),
+            seeding: SeedLimits::default(),
             dark: true,
             feeds: Vec::new(),
+            search_sources: crate::search::Source::defaults(),
             language: Default::default(),
             glass: 28,
         }
+    }
+}
+
+impl Settings {
+    pub fn validate(&mut self) -> Result<()> {
+        ensure!(
+            (1..=12).contains(&self.parallel)
+                && (1..=16).contains(&self.connections)
+                && self.retry_limit <= Retry::MAX
+                && self.glass <= 55,
+            t("setting_range")
+        );
+        self.proxy = crate::proxy::normalize(&self.proxy)?;
+        self.trackers = torrent::trackers(&self.trackers)?;
+        self.search_sources = crate::search::normalize(&self.search_sources)?;
+        self.seeding.validate()
     }
 }
 
@@ -151,6 +178,10 @@ pub struct Download {
     pub done: u64,
     pub error: Option<String>,
     pub created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
     // Earlier libraries only recorded when a task was added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<u64>,
@@ -160,7 +191,7 @@ pub struct Download {
     pub gid: Option<String>,
 }
 
-fn timestamp() -> u64 {
+pub fn timestamp() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -168,14 +199,85 @@ fn timestamp() -> u64 {
 }
 
 impl Download {
+    pub fn seeding(&self) -> bool {
+        self.status == Status::Complete && self.peer.is_some() && self.gid.is_some()
+    }
+
+    pub fn publishing(&self) -> bool {
+        self.status == Status::Active && self.peer.as_ref().is_some_and(|p| p.publishing)
+    }
+
+    pub fn can_schedule(&self) -> bool {
+        matches!(
+            self.status,
+            Status::Queued | Status::Paused | Status::Failed
+        )
+    }
+
+    pub fn due(&self, now: u64) -> bool {
+        self.status == Status::Queued
+            && self.scheduled_at.is_none_or(|at| at <= now)
+            && self.retry.is_none_or(|retry| retry.at <= now)
+    }
+
+    pub fn enforce_retry_limit(&mut self, limit: u8) {
+        if self.status == Status::Queued && self.retry.is_some_and(|r| r.attempt > limit) {
+            self.fail(self.error.clone().unwrap_or_else(|| t("network").into()));
+        }
+    }
+
+    pub fn requeue(&mut self, scheduled_at: Option<u64>) {
+        self.status = Status::Queued;
+        self.scheduled_at = scheduled_at;
+        self.retry = None;
+        self.error = None;
+        self.finished = None;
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        match self.status {
+            Status::Active if self.publishing() => t("publishing"),
+            Status::Complete if self.seeding() => t("seeding"),
+            Status::Queued if self.scheduled_at.is_some() => t("scheduled"),
+            Status::Queued if self.retry.is_some() => t("retry_wait"),
+            other => other.label(),
+        }
+    }
+
+    pub fn timing_label(&self) -> Option<String> {
+        if let Some(at) = self.scheduled_at {
+            return Some(crate::history::display_time(at));
+        }
+        let retry = self.retry?;
+        (self.status == Status::Queued).then(|| {
+            format!(
+                "{} {} · {}",
+                t("retry"),
+                retry.attempt,
+                crate::schedule::clock(retry.at)
+            )
+        })
+    }
+
     pub fn history_time(&self) -> u64 {
         self.finished.unwrap_or(self.created)
+    }
+
+    pub fn completion_day(&self) -> String {
+        self.finished
+            .and_then(|n| jiff::Timestamp::from_second(i64::try_from(n).ok()?).ok())
+            .map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()).date())
+            .unwrap_or_else(today)
+            .to_string()
     }
 
     pub fn complete(&mut self, length: u64) {
         self.total = length;
         self.done = length;
         self.status = Status::Complete;
+        self.scheduled_at = None;
+        self.retry = None;
+        self.error = None;
         self.finished = Some(timestamp());
         self.gid = None;
         self.speed = 0;
@@ -199,20 +301,7 @@ impl Download {
     }
 
     pub fn clean_partial(&self) -> std::io::Result<()> {
-        if self.peer.is_some() || self.video.is_some() {
-            if self.part().try_exists()? {
-                fs::remove_dir_all(self.part())?;
-            }
-        } else {
-            for path in [self.part(), self.control()] {
-                if let Err(err) = fs::remove_file(path)
-                    && err.kind() != ErrorKind::NotFound
-                {
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        Cleanup::from(self).run()
     }
 
     pub fn host(&self) -> String {
@@ -237,8 +326,12 @@ impl Download {
 
     pub fn fail(&mut self, reason: String) {
         self.status = Status::Failed;
+        self.scheduled_at = None;
+        self.retry = None;
         self.finished = Some(timestamp());
         self.speed = 0;
+        self.upload = 0;
+        self.connections = 0;
         self.error = Some(reason);
         self.gid = None;
     }
@@ -299,12 +392,52 @@ pub fn today() -> jiff::civil::Date {
     jiff::Zoned::now().date()
 }
 
+/// A cleanup survives an interrupted save, a locked file, and removal of the
+/// history row. Only private UUID-derived staging names can be removed.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Cleanup {
+    id: Uuid,
+    directory: PathBuf,
+    tree: bool,
+}
+
+impl From<&Download> for Cleanup {
+    fn from(task: &Download) -> Self {
+        Self {
+            id: task.id,
+            directory: task.directory.clone(),
+            tree: task.peer.is_some() || task.video.is_some(),
+        }
+    }
+}
+
+impl Cleanup {
+    pub fn run(&self) -> std::io::Result<()> {
+        let name = format!(".jetfetch-{}.part", self.id);
+        let part = self.directory.join(&name);
+        let remove = |result: std::io::Result<()>| match result {
+            Err(err) if err.kind() == ErrorKind::NotFound && self.directory.is_dir() => Ok(()),
+            other => other,
+        };
+        if self.tree {
+            remove(fs::remove_dir_all(part))
+        } else {
+            remove(fs::remove_file(part))?;
+            remove(fs::remove_file(
+                self.directory.join(format!("{name}.aria2")),
+            ))
+        }
+    }
+}
+
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct Library {
     #[serde(default)]
     pub daily: BTreeMap<String, Daily>,
     pub settings: Settings,
     pub tasks: Vec<Download>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanup: Vec<Cleanup>,
 }
 
 pub(crate) fn safe_name(name: &str) -> Result<()> {
@@ -391,6 +524,7 @@ pub struct Batch {
     pub checksum: String,
     pub directory: PathBuf,
     pub paused: bool,
+    pub scheduled_at: Option<u64>,
     pub mirrors: bool,
     pub torrent: Option<std::sync::Arc<Torrent>>,
     pub video: Option<crate::video::Quality>,
@@ -446,6 +580,9 @@ impl Library {
 
     // Validate a batch in full before accepting any task.
     pub fn prepare(&self, batch: Batch) -> Result<Vec<Download>> {
+        if let Some(at) = batch.scheduled_at {
+            ensure!(!batch.paused && at > timestamp(), t("schedule_past"));
+        }
         let local = batch.torrent.as_ref();
         let source = local.map(|meta| format!("magnet:?xt=urn:btih:{}", meta.hash));
         let list = !batch.clips.is_empty();
@@ -523,7 +660,7 @@ impl Library {
         let mut hashes: HashSet<_> = self
             .tasks
             .iter()
-            .filter(|d| d.status != Status::Complete)
+            .filter(|d| d.status != Status::Complete || d.seeding())
             .filter_map(|d| d.peer.as_ref().map(|p| p.hash.clone()))
             .collect();
         ensure!(!batch.mirrors || lines.len() > 1, t("bad_mirror"));
@@ -557,6 +694,10 @@ impl Library {
                     bitfield: String::new(),
                     live: Default::default(),
                     uploaded: 0,
+                    seed_started: None,
+                    publishing: false,
+                    limits: SeedLimits::default(),
+                    extra_hosts: Default::default(),
                 });
             }
             if batch.mirrors && i > 0 {
@@ -601,6 +742,8 @@ impl Library {
                 error: None,
                 gid: None,
                 created: timestamp(),
+                scheduled_at: batch.scheduled_at,
+                retry: None,
                 finished: None,
             });
         }
@@ -653,14 +796,21 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         library.trim_statistics();
-        let settings = &library.settings;
+        library.settings.validate()?;
+        let cleaning: HashSet<_> = library.cleanup.iter().map(|c| c.id).collect();
         ensure!(
-            (1..=12).contains(&settings.parallel)
-                && (1..=16).contains(&settings.connections)
-                && settings.glass <= 55,
-            t("setting_range")
+            library.cleanup.iter().all(|c| c.directory.is_absolute()),
+            t("bad_path")
         );
+        let mut ids = HashSet::new();
         for item in &mut library.tasks {
+            ensure!(
+                ids.insert(item.id)
+                    && (!cleaning.contains(&item.id)
+                        || item.status == Status::Complete
+                            && item.peer.as_ref().is_none_or(|p| p.seed_started.is_none())),
+                t("corrupt")
+            );
             safe_name(&item.name)?;
             let url = parse_url(&item.url)?;
             ensure!(
@@ -676,7 +826,18 @@ impl Store {
             }
             if let Some(peer) = &item.peer {
                 ensure!(torrent::magnet(&url)?.1 == peer.hash, t("bad_magnet"));
+                ensure!(peer.seed_started.is_none() || peer.ready, t("corrupt"));
             }
+            ensure!(
+                item.retry.is_none_or(|retry| {
+                    (1..=Retry::MAX).contains(&retry.attempt)
+                        && item.status.pending()
+                        && item.scheduled_at.is_none()
+                }) && item
+                    .scheduled_at
+                    .is_none_or(|_| matches!(item.status, Status::Queued | Status::Paused)),
+                t("corrupt")
+            );
             for mirror in &item.mirrors {
                 ensure!(parse_url(mirror)?.scheme() != "magnet", t("bad_mirror"));
             }
@@ -684,6 +845,7 @@ impl Store {
             if item.status == Status::Active {
                 item.status = Status::Queued;
             }
+            item.enforce_retry_limit(library.settings.retry_limit);
             if let Some(code) = &item.captions {
                 ensure!(
                     crate::video::caption_code(code)

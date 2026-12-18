@@ -9,7 +9,7 @@ usr="$work/deb/usr"
 mkdir -p "$app" "$usr/bin" "$usr/share/applications" "$usr/share/icons/hicolor/512x512/apps" "$work/deb/DEBIAN" dist
 install -m755 target/release/jetfetch "$app/"
 cp -R target/engines "$app/"
-cp packaging/{LUCIDE,DEPENDENCIES}.txt "$app/engines/licenses/"
+cp packaging/{PHOSPHOR,LUCIDE,DEPENDENCIES}.txt "$app/engines/licenses/"
 cp assets/mark.png "$app/JetFetch.png"
 chmod +x "$app"/engines/{aria2c,ffmpeg,ffprobe}
 for binary in "$app"/{jetfetch,engines/aria2c,engines/ffmpeg,engines/ffprobe}; do

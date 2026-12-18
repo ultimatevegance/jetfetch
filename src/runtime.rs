@@ -275,19 +275,22 @@ fn unpack(file: fs::File, dir: &Path, pkg: Package, cancelled: &AtomicBool) -> R
 pub fn install(
     missing: &[Package],
     cancelled: &AtomicBool,
+    proxy: &str,
     mut progress: impl FnMut(u32),
 ) -> Result<()> {
     let tools = Store::location()?.join("tools");
     fs::create_dir_all(&tools)?;
     ensure!(!tools.is_symlink(), t("unsafe_path"));
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(600)))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_body(Some(Duration::from_secs(30)))
-        .max_redirects(5)
-        .build()
-        .into();
+        .max_redirects(5);
+    if let Some(proxy) = crate::proxy::http(proxy)? {
+        config = config.proxy(Some(proxy));
+    }
+    let agent: ureq::Agent = crate::proxy::checked(config.build())?.into();
     let total = missing.iter().map(|p| p.size_mib).sum::<u32>().max(1);
     let mut finished = 0;
     let mut last = 0;

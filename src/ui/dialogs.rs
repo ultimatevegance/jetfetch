@@ -2,11 +2,11 @@ use super::*;
 use crate::i18n::Language;
 use gpui_kit::base::FocusTrapElement;
 
-fn label(value: &'static str, p: Palette) -> Div {
+pub(super) fn label(value: &'static str, p: Palette) -> Div {
     text(value, 13., p.dim).font_weight(FontWeight::MEDIUM)
 }
 
-fn field(input: &Entity<InputState>, name: &'static str, p: Palette) -> Div {
+pub(super) fn field(input: &Entity<InputState>, name: &'static str, p: Palette) -> Div {
     row()
         .px(px(12.))
         .h(px(39.))
@@ -21,15 +21,18 @@ fn field(input: &Entity<InputState>, name: &'static str, p: Palette) -> Div {
 }
 
 impl Downloader {
-    pub(super) fn dialog(&self, p: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn dialog(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
         let Some(panel) = self.panel else {
             return div();
         };
         let title = match panel {
             Panel::New => t("new"),
             Panel::Settings => t("settings"),
+            Panel::About => t("about_title"),
             Panel::Details(_) => t("details"),
             Panel::ClearHistory => t("history_confirm"),
+            Panel::RemoveSelected => t("remove_selected"),
+            Panel::Schedule | Panel::ScheduleMedia => t("schedule"),
             Panel::Remove(id) => {
                 if self
                     .library
@@ -47,19 +50,52 @@ impl Downloader {
         let mut footer = row().gap(px(9.));
         let mut confirm = None;
         match panel {
+            Panel::About => {
+                body = body.child(self.about_form(p, cx));
+            }
             Panel::New => {
-                body = body.child(self.new_form(p, cx));
+                body = body.child(self.new_form(p, short, cx));
                 confirm = Some(if self.torrent_request.is_some() {
                     t("loading")
-                } else if self.add_paused {
+                } else if self.start == Start::Paused {
                     t("enqueue")
+                } else if self.start == Start::Scheduled {
+                    t("schedule")
                 } else {
                     t("start")
                 });
             }
             Panel::Settings => {
-                body = body.child(self.settings_form(p, cx));
+                body = body.child(self.settings_form(p, short, cx));
                 confirm = Some(t("save"));
+            }
+            Panel::Schedule | Panel::ScheduleMedia => {
+                if panel == Panel::Schedule {
+                    body = body.child(text(
+                        format!("{} · {}", t("eligible_tasks"), self.targets.len()),
+                        14.,
+                        p.dim,
+                    ));
+                }
+                body = body.child(self.start_options(p, cx));
+                confirm = Some(if self.start == Start::Now {
+                    t("start_now")
+                } else {
+                    t("schedule")
+                });
+            }
+            Panel::RemoveSelected => {
+                body = body
+                    .child(
+                        text(
+                            format!("{} · {}", t("selected_tasks"), self.targets.len()),
+                            15.,
+                            p.ink,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(text(t("remove_selected_hint"), 14., p.dim));
+                confirm = Some(t("remove"));
             }
             Panel::ClearHistory => {
                 body = body
@@ -80,7 +116,9 @@ impl Downloader {
                         body = body
                             .child(text(task.name.clone(), 15., p.ink).truncate())
                             .child(text(
-                                if task.status == Status::Complete {
+                                if task.seeding() {
+                                    t("remove_seed")
+                                } else if task.status == Status::Complete {
                                     t("keep_file")
                                 } else {
                                     t("lose_part")
@@ -102,7 +140,30 @@ impl Downloader {
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate(),
                             )
-                            .child(pair(t("status"), task.status.label().to_string()))
+                            .child(pair(t("status"), task.state_label().to_string()))
+                            .when(task.can_schedule(), |s| {
+                                s.child(
+                                    row()
+                                        .gap_4()
+                                        .child(
+                                            text(t("start_time"), 13., p.muted)
+                                                .w(px(91.))
+                                                .flex_shrink_0(),
+                                        )
+                                        .when_some(task.timing_label(), |s, value| {
+                                            s.child(text(value, 13., p.ink).truncate())
+                                        })
+                                        .child(
+                                            clickable("edit-schedule", t("schedule"))
+                                                .gap_1()
+                                                .child(icon(Icon::Clock, 14., p.blue))
+                                                .child(text(t("schedule"), 13., p.blue))
+                                                .on_click(cx.listener(move |app, _, w, cx| {
+                                                    app.schedule_one(id, w, cx)
+                                                })),
+                                        ),
+                                )
+                            })
                             .child(pair(t("source"), task.host()))
                             .child(pair(
                                 t("history_created"),
@@ -201,7 +262,10 @@ impl Downloader {
                         .on_click(cx.listener(|app, _, w, cx| app.close(w, cx))),
                 )
                 .child(
-                    if matches!(panel, Panel::Remove(_) | Panel::ClearHistory) {
+                    if matches!(
+                        panel,
+                        Panel::Remove(_) | Panel::RemoveSelected | Panel::ClearHistory
+                    ) {
                         danger_pill("confirm", action)
                     } else {
                         pill("confirm", action, p, true)
@@ -215,13 +279,14 @@ impl Downloader {
         }
         let dialog = col()
             .w(px(554.))
-            .p(px(25.))
+            .px(px(25.))
+            .py(px(if short { 16. } else { 25. }))
             .rounded(px(23.))
             .bg(p.dialog)
             .border_1()
             .border_color(p.edge)
             .shadow_2xl()
-            .gap(px(18.))
+            .gap(px(if short { 12. } else { 18. }))
             .max_h(relative(0.94))
             .child(
                 row()
@@ -236,7 +301,7 @@ impl Downloader {
             .when_some(self.error.clone(), |s, error| {
                 s.child(text(error, 13., p.red))
             })
-            .child(footer)
+            .when(panel != Panel::About, |s| s.child(footer))
             .focus_trap("dialog", &self.modal_focus);
         center()
             .absolute()
@@ -267,18 +332,21 @@ impl Downloader {
         )
     }
 
-    fn new_form(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let magnet = self.links.read(cx).value().lines().any(|s| {
-            s.trim()
-                .get(..7)
-                .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
-        });
+    fn new_form(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
+        let torrent = self.torrent_input(cx);
         let web = crate::feeds::torrent_url(&self.links.read(cx).value());
+        if self.torrent_request.is_some() {
+            return center()
+                .h(px(110.))
+                .gap_2()
+                .child(icon(Icon::Boxes, 19., p.blue))
+                .child(text(t("bt_meta"), 14., p.dim));
+        }
         let source = if let Some(meta) = &self.torrent {
-            self.torrent_form(meta, p, cx)
+            self.torrent_form(meta, p, short, cx)
         } else {
             col()
-                .gap(px(15.))
+                .gap(px(if short { 9. } else { 15. }))
                 .child(
                     col()
                         .gap_2()
@@ -295,8 +363,15 @@ impl Downloader {
                                             .child(text(t("review_torrent"), 13., p.blue))
                                             .on_click(cx.listener(move |app, _, w, cx| {
                                                 let url = url.clone();
+                                                let proxy = app.library.settings.proxy.clone();
                                                 app.review_torrent(
-                                                    move || crate::feeds::torrent(url.as_str()),
+                                                    move || {
+                                                        crate::feeds::torrent(
+                                                            url.as_str(),
+                                                            &proxy,
+                                                            None,
+                                                        )
+                                                    },
                                                     w,
                                                     cx,
                                                 );
@@ -326,12 +401,16 @@ impl Downloader {
                                 Textarea::new(&self.links)
                                     .aria_label(t("links"))
                                     .appearance(false)
-                                    .h(px(89.))
+                                    .h(px(if short && self.start == Start::Scheduled {
+                                        44.
+                                    } else {
+                                        89.
+                                    }))
                                     .text_size(px(14.)),
                             ),
                         ),
                 )
-                .when(!magnet, |s| {
+                .when(!torrent, |s| {
                     s.child(
                         row()
                             .gap(px(14.))
@@ -355,60 +434,47 @@ impl Downloader {
                 })
         };
         col()
-            .gap(px(13.))
+            .gap(px(if short { 9. } else { 13. }))
             .child(source)
             .child(self.folder_picker(&self.destination, p, cx))
-            .when(magnet || self.torrent.is_some(), |s| {
-                s.child(text(t("bt_hint"), 12., p.muted))
+            .when(torrent, |s| {
+                let enabled = self.library.settings.seeding.enabled();
+                s.child(text(
+                    if enabled {
+                        t("seed_warning")
+                    } else {
+                        t("bt_hint")
+                    },
+                    12.,
+                    if enabled { p.orange } else { p.muted },
+                ))
             })
-            .child(
-                row()
-                    .child(
-                        clickable("paused", t("later"))
+            .when(!torrent, |s| {
+                s.child(
+                    row().child(
+                        clickable("mirrors", t("mirrors"))
                             .gap_2()
-                            .child(
-                                center()
-                                    .size(px(18.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(p.line)
-                                    .bg(if self.add_paused { p.blue } else { p.subtle })
-                                    .when(self.add_paused, |s| {
-                                        s.child(icon(Icon::Check, 13., rgb(0xffffff)))
-                                    }),
-                            )
-                            .child(text(t("later"), 13., p.dim))
+                            .child(icon(
+                                if self.mirrors {
+                                    Icon::SquareCheck
+                                } else {
+                                    Icon::Square
+                                },
+                                17.,
+                                if self.mirrors { p.blue } else { p.muted },
+                            ))
+                            .child(text(t("mirrors"), 13., p.dim))
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.add_paused = !app.add_paused;
+                                app.mirrors = !app.mirrors;
                                 cx.notify();
                             })),
-                    )
-                    .when(!magnet && self.torrent.is_none(), |r| {
-                        r.child(spacer()).child(
-                            clickable("mirrors", t("mirrors"))
-                                .gap_2()
-                                .child(
-                                    center()
-                                        .size(px(18.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(p.line)
-                                        .bg(if self.mirrors { p.blue } else { p.subtle })
-                                        .when(self.mirrors, |s| {
-                                            s.child(icon(Icon::Check, 13., rgb(0xffffff)))
-                                        }),
-                                )
-                                .child(text(t("mirrors"), 13., p.dim))
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.mirrors = !app.mirrors;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
+                    ),
+                )
+            })
+            .child(self.start_options(p, cx))
     }
 
-    fn settings_form(&self, p: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn general_form(&self, p: Palette, cx: &Context<Self>) -> Div {
         let mut langs = segments(p);
         for (i, (language, name)) in [
             (Language::System, "system"),
@@ -461,36 +527,6 @@ impl Downloader {
                 ),
             );
         }
-        let mut parallel = segments(p);
-        let mut connections = segments(p);
-        for n in [1, 2, 3, 4, 6, 8, 12] {
-            parallel = parallel.child(
-                segment(
-                    ("parallel", n as usize),
-                    n.to_string(),
-                    self.draft.parallel == n,
-                    p,
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.draft.parallel = n;
-                    cx.notify();
-                })),
-            );
-        }
-        for n in [1, 2, 4, 8, 12, 16] {
-            connections = connections.child(
-                segment(
-                    ("connections", n as usize),
-                    n.to_string(),
-                    self.draft.connections == n,
-                    p,
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.draft.connections = n;
-                    cx.notify();
-                })),
-            );
-        }
         let setting = |name, control: Div| {
             row()
                 .flex_shrink_0()
@@ -504,15 +540,6 @@ impl Downloader {
             .child(setting(t("appearance"), appearance))
             .child(setting(t("glass"), glass))
             .child(div().h(px(1.)).bg(p.line))
-            .child(setting(t("parallel"), parallel))
-            .child(setting(t("connections"), connections))
-            .child(setting(
-                t("limit"),
-                row()
-                    .gap_2()
-                    .child(field(&self.limit, t("limit"), p).w(px(93.)))
-                    .child(text(t("limit_hint"), 12., p.muted)),
-            ))
             .child(self.folder_picker(&self.draft.directory, p, cx))
             .child(
                 row()
@@ -534,27 +561,6 @@ impl Downloader {
                                 app.connect_chrome(cx);
                             },
                         )),
-                    ),
-            )
-            .child(
-                row()
-                    .gap_2()
-                    .child(text(
-                        concat!("JetFetch  ", env!("CARGO_PKG_VERSION")),
-                        12.,
-                        p.muted,
-                    ))
-                    .child(spacer())
-                    .child(
-                        clickable("version", t("version_link"))
-                            .gap_1()
-                            .child(text(t("version_link"), 12., p.blue))
-                            .child(icon(Icon::ExternalLink, 13., p.blue))
-                            .on_click(|_, _, cx| {
-                                cx.open_url(
-                                    "https://github.com/ultimatevegance/jetfetch/releases/latest",
-                                )
-                            }),
                     ),
             )
     }

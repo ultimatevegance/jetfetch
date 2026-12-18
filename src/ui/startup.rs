@@ -23,7 +23,7 @@ impl Render for Problem {
             .child(
                 row()
                     .gap_3()
-                    .child(img("mark.svg").size(px(35.)))
+                    .child(logo(36.))
                     .child(text(t("profile_read"), 19., p.ink).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(text(

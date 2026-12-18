@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 208" width="640" height="416" fill="none">
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#e4f6ff"/><stop offset="1" stop-color="#a4d4ff"/>
+    </linearGradient>
+    <linearGradient id="back" x1=".05" y1="0" x2=".8" y2="1">
+      <stop stop-color="#75e1ff"/><stop offset="1" stop-color="#4372f5"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".25" y1="0" x2=".56" y2=".95">
+      <stop stop-color="#73ecff"/><stop offset=".45" stop-color="#18aaff"/><stop offset="1" stop-color="#2452ed"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0" y1=".7" x2="1" y2=".3">
+      <stop stop-color="#1742d5"/><stop offset=".34" stop-color="#066fff"/><stop offset=".74" stop-color="#45caff"/><stop offset="1" stop-color="#c4f6ff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".2" y1=".05" x2=".78" y2="1">
+      <stop stop-color="#6deaff"/><stop offset=".45" stop-color="#d4fbff"/><stop offset="1" stop-color="#88d5ff"/>
+    </linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#1062e3" stop-opacity=".32"/><stop offset="1" stop-color="#1062e3" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="166" cy="181" rx="109" ry="16" fill="url(#shadow)"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 143C46 163 77 149 66 128C54 104 28 129 57 135Q71 138 85 119M220 97C268 128 288 83 306 90" stroke="#58a9f3" stroke-opacity=".72" stroke-width="2.4" stroke-dasharray="3 8"/>
+    <path d="m50 55 12 7m2-26 6 12m164 4 11-12m-5 25 16-3" stroke="#54b9ff" stroke-width="4"/>
+    <circle cx="40" cy="88" r="4" fill="#4ddbe3"/>
+    <circle cx="277" cy="134" r="5" stroke="#539df7" stroke-width="3"/>
+    <circle cx="203" cy="22" r="3.5" fill="#75d5ff"/>
+    <g transform="rotate(-13 130 98)">
+      <rect x="81" y="33" width="108" height="128" rx="17" fill="url(#back)" stroke="#8ae3ff" stroke-width="2"/>
+      <rect x="87" y="41" width="101" height="120" rx="15" fill="#215bd2" opacity=".43"/>
+    </g>
+    <g transform="rotate(-4 141 103)">
+      <rect x="87" y="41" width="109" height="127" rx="16" fill="#508bef"/>
+      <rect x="87" y="37" width="109" height="127" rx="16" fill="url(#sheet)" stroke="#84c7ff" stroke-width="1.75"/>
+      <path d="M106 62H161" stroke="#67adff" stroke-width="8"/>
+      <g stroke="#99caff" stroke-width="5">
+        <path d="M106 79H169M106 94H156M106 109H170M106 124H141"/>
+      </g>
+      <path d="M106 144H124" stroke="#46cddc" stroke-width="6"/>
+    </g>
+    <path d="m207 126 37 40" stroke="#1b50cf" stroke-width="27"/>
+    <path d="m207 123 37 40" stroke="url(#handle)" stroke-width="25"/>
+    <path d="m223 132 24 26" stroke="#b3f4ff" stroke-width="3"/>
+    <circle cx="184" cy="99" r="57" fill="#1359d4" opacity=".2"/>
+    <circle cx="186" cy="95" r="56" fill="#164acf"/>
+    <circle cx="186" cy="91" r="55" fill="url(#rim)" stroke="#a0eeff" stroke-width="1.8"/>
+    <circle cx="186" cy="92" r="43.5" fill="url(#glass)" stroke="#187be8" stroke-width="2.8"/>
+    <path d="M149 89Q151 58 184 54M207 124Q220 118 224 102" stroke="white" stroke-width="4" opacity=".87"/>
+    <g fill="#1589ec" stroke="#1589ec">
+      <path d="m168 92 33-17v34Z" fill="none" stroke-width="5"/>
+      <circle cx="168" cy="92" r="8"/><circle cx="201" cy="75" r="8"/><circle cx="201" cy="109" r="8"/>
+    </g>
+    <path d="M201 64Q216 74 213 93" stroke="white" stroke-width="7" opacity=".42"/>
+  </g>
+</svg>

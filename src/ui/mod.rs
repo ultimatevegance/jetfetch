@@ -1,8 +1,16 @@
+mod about;
+mod covers;
 mod dashboard;
 mod dialogs;
+mod discovery;
 mod history;
+pub(crate) mod icons;
 mod media;
+mod options;
+mod start;
 pub mod startup;
+#[cfg(any(target_os = "macos", windows))]
+mod status_menu;
 mod subscriptions;
 mod swarm;
 pub mod theme;
@@ -11,20 +19,31 @@ mod transfers;
 use crate::i18n::t;
 use crate::{
     model::{Batch, Category, Download, Library, Settings, Status},
-    worker::{Client, Command, Event},
+    worker::{BulkAction, Client, Command, Event},
 };
 use gpui::{prelude::*, *};
-use gpui_kit::{
-    assets::IconName as Icon,
-    component::input::{self, Input, InputEvent, InputState, Textarea, TextareaState},
-};
-use std::{path::PathBuf, time::Duration};
+use gpui_kit::component::input::{self, Input, InputEvent, InputState, Textarea, TextareaState};
+use icons::Icon;
+use options::{Options, SettingsTab};
+use start::Start;
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 use theme::*;
 use uuid::Uuid;
 
 actions!(
     downloader,
-    [Quit, Add, Preferences, Find, Confirm, ShowHistory]
+    [
+        Quit,
+        Add,
+        Preferences,
+        Find,
+        Confirm,
+        ShowHistory,
+        About,
+        CheckUpdates,
+        FindTorrents,
+        CloseWindow
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -40,22 +59,36 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-n", "ctrl-n"), Add, None),
         KeyBinding::new(key("cmd-,", "ctrl-,"), Preferences, None),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(key("cmd-shift-f", "ctrl-shift-f"), FindTorrents, None),
         KeyBinding::new(key("cmd-shift-h", "ctrl-h"), ShowHistory, None),
         KeyBinding::new(key("cmd-enter", "ctrl-enter"), Confirm, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([KeyBinding::new("cmd-w", CloseWindow, None)]);
     menus(cx);
+}
+
+pub(crate) fn show_window(window: &Window, cx: &App) {
+    #[cfg(windows)]
+    status_menu::set_visible(window, true);
+    window.activate_window();
+    cx.activate(true);
 }
 
 fn menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("JetFetch").items([
+            MenuItem::action(t("about_title"), About),
+            MenuItem::action(t("check_updates"), CheckUpdates),
+            MenuItem::Separator,
             MenuItem::action(t("preferences"), Preferences),
             MenuItem::Separator,
             MenuItem::action(t("quit"), Quit),
         ]),
         Menu::new(t("file")).items([
             MenuItem::action(t("new_menu"), Add),
+            MenuItem::action(t("torrent_search"), FindTorrents),
             MenuItem::action(t("history_title"), ShowHistory),
         ]),
         Menu::new(t("edit")).items([
@@ -76,6 +109,7 @@ fn menus(cx: &mut App) {
 enum Filter {
     Dashboard,
     Media,
+    Torrents,
     Feeds,
     History,
     All,
@@ -88,6 +122,7 @@ impl Filter {
         match self {
             Self::Dashboard => t("dashboard"),
             Self::Media => t("video_name"),
+            Self::Torrents => t("torrent_search"),
             Self::Feeds => t("subscriptions"),
             Self::History => t("history"),
             Self::All => t("all"),
@@ -97,7 +132,7 @@ impl Filter {
     }
     fn matches(self, task: &Download) -> bool {
         match self {
-            Self::Dashboard | Self::Media | Self::Feeds | Self::All => true,
+            Self::Dashboard | Self::Media | Self::Torrents | Self::Feeds | Self::All => true,
             Self::History => matches!(task.status, Status::Complete | Status::Failed),
             Self::State(s) => task.status == s,
             Self::Type(c) => Category::of(&task.name) == c,
@@ -109,8 +144,12 @@ impl Filter {
 enum Panel {
     New,
     Settings,
+    About,
     Details(Uuid),
     Remove(Uuid),
+    RemoveSelected,
+    Schedule,
+    ScheduleMedia,
     ClearHistory,
 }
 
@@ -126,23 +165,35 @@ pub struct Downloader {
     modal_focus: FocusHandle,
     library: Library,
     index: transfers::TransferIndex,
+    #[cfg(any(target_os = "macos", windows))]
+    status_menu: Option<status_menu::StatusMenu>,
     history: history::History,
     sender: Client,
     offline: Option<String>,
     filter: Filter,
     inspected: Option<Uuid>,
+    show_trackers: bool,
     sort: Sort,
+    selecting: bool,
+    selected: HashSet<Uuid>,
+    // Freeze exactly what the confirmation dialog describes, even if the
+    // underlying list is reordered or filtered while it's open.
+    targets: HashSet<Uuid>,
     panel: Option<Panel>,
     draft: Settings,
     destination: PathBuf,
     search: Entity<InputState>,
     links: Entity<TextareaState>,
     media: media::Media,
+    discovery: discovery::Discovery,
     feeds: subscriptions::Subscriptions,
+    covers: covers::Covers,
     filename: Entity<InputState>,
     checksum: Entity<InputState>,
-    limit: Entity<InputState>,
-    add_paused: bool,
+    options: Options,
+    update: about::Check,
+    start: Start,
+    start_time: Entity<InputState>,
     mirrors: bool,
     torrent: Option<std::sync::Arc<crate::torrent::Torrent>>,
     torrent_request: Option<Uuid>,
@@ -176,6 +227,7 @@ impl Downloader {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("search")));
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                app.end_selection();
                 app.inspect(None, cx);
                 if app.filter != Filter::History {
                     app.filter = Filter::All;
@@ -196,22 +248,28 @@ impl Downloader {
         })
         .detach();
         cx.spawn_in(window, async move |view, cx| {
-            let mut waiting = None;
+            let mut inbox = crate::bridge::Inbox::default();
             loop {
-                if waiting.is_none() {
-                    waiting = cx
-                        .background_executor()
-                        .spawn(async { crate::bridge::next() })
-                        .await;
-                }
+                let wake;
+                (inbox, wake) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let wake = inbox.poll();
+                        (inbox, wake)
+                    })
+                    .await;
                 if view
                     .update_in(cx, |app, window, cx| {
+                        use crate::bridge::Import;
+                        if wake {
+                            show_window(window, cx);
+                        }
                         if app.panel.is_none()
                             && !app.submitting
-                            && let Some(item) = waiting.take()
+                            && let Some(item) = inbox.take()
                         {
-                            use crate::bridge::Import;
                             match item {
+                                Import::Show => (),
                                 Import::Direct { links } => {
                                     app.show(Panel::New, window, cx);
                                     app.links.update(cx, |s, cx| {
@@ -230,8 +288,6 @@ impl Downloader {
                                         .update(cx, |s, cx| s.set_value(url, window, cx));
                                 }
                             }
-                            window.activate_window();
-                            cx.activate(true);
                         }
                     })
                     .is_err()
@@ -264,29 +320,45 @@ impl Downloader {
         cx.subscribe(&links, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let draft = library.settings.clone();
+        let discovery = discovery::Discovery::new(&draft, window, cx);
         let media = media::Media::new(draft.directory.clone(), window, cx);
+        let index = transfers::TransferIndex::new(&library.tasks);
+        #[cfg(any(target_os = "macos", windows))]
+        let status_menu = status_menu::StatusMenu::install(&library, &index, window, cx)
+            .inspect_err(|err| eprintln!("JetFetch status menu: {err:#}"))
+            .ok();
         Self {
             focus,
             modal_focus: cx.focus_handle(),
-            index: transfers::TransferIndex::new(&library.tasks),
+            index,
+            #[cfg(any(target_os = "macos", windows))]
+            status_menu,
             history: Default::default(),
             library,
             sender,
             offline: None,
             filter: Filter::Dashboard,
             inspected: None,
+            show_trackers: false,
             sort: Sort::Recent,
+            selecting: false,
+            selected: HashSet::new(),
+            targets: HashSet::new(),
             panel: None,
             destination: draft.directory.clone(),
             draft,
             search,
             links,
             media,
+            discovery,
             feeds: subscriptions::Subscriptions::new(window, cx),
+            covers: Default::default(),
             filename: cx.new(|cx| InputState::new(window, cx).placeholder(t("name_hint"))),
             checksum: cx.new(|cx| InputState::new(window, cx).placeholder(t("hash_hint"))),
-            limit: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
-            add_paused: false,
+            options: Options::new(window, cx),
+            update: Default::default(),
+            start: Start::Now,
+            start_time: cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD HH:MM")),
             mirrors: false,
             torrent: None,
             torrent_request: None,
@@ -312,6 +384,7 @@ impl Downloader {
                     for (field, key) in [
                         (&self.search, "search"),
                         (&self.media.input, "video_hint"),
+                        (&self.discovery.input, "torrent_query"),
                         (&self.feeds.input, "feed_hint"),
                         (&self.feeds.search, "feed_search"),
                         (&self.filename, "name_hint"),
@@ -332,8 +405,45 @@ impl Downloader {
                 {
                     self.media.directory = next.settings.directory.clone();
                 }
+                if self.library.settings.search_sources != next.settings.search_sources
+                    || self.library.settings.proxy != next.settings.proxy
+                    || self.library.settings.feeds != next.settings.feeds
+                    || self.library.settings.language != next.settings.language
+                {
+                    self.discovery.reset(&self.library.settings, &next.settings);
+                    if self.library.settings.proxy == next.settings.proxy
+                        && self.library.settings.feeds != next.settings.feeds
+                    {
+                        self.feeds
+                            .remember_added(&self.discovery, &self.library.settings.feeds);
+                    }
+                }
+                if self.library.settings.proxy != next.settings.proxy {
+                    self.reset_covers(cx);
+                    self.feeds.invalidate();
+                }
                 self.index = transfers::TransferIndex::new(&next.tasks);
-                self.library = next;
+                if self.selecting {
+                    let rows = self.index.visible(
+                        &next.tasks,
+                        self.filter,
+                        self.sort,
+                        self.search.read(cx).value().trim().to_lowercase(),
+                    );
+                    if rows.is_empty() {
+                        self.end_selection();
+                    } else if !self.selected.is_empty() {
+                        self.selected = rows
+                            .iter()
+                            .map(|&i| next.tasks[i].id)
+                            .filter(|id| self.selected.contains(id))
+                            .collect();
+                    }
+                }
+                self.library = *next;
+                if self.filter == Filter::Feeds && self.feeds.unloaded() {
+                    self.refresh_feed(cx);
+                }
             }
             Event::Progress(updates) => {
                 if self.library.apply_progress(updates) && self.sort == Sort::Size {
@@ -362,6 +472,17 @@ impl Downloader {
                 self.focus.focus(window, cx);
                 self.message(format!("{} · {n}", t("history_cleared")), cx);
             }
+            Event::Changed(count) => {
+                let message = if self.panel == Some(Panel::RemoveSelected) {
+                    t("removed_tasks")
+                } else {
+                    t("updated_tasks")
+                };
+                self.submitting = false;
+                self.end_selection();
+                self.close(window, cx);
+                self.message(format!("{message} · {count}"), cx);
+            }
             Event::Exported => self.message(t("history_exported"), cx),
             Event::Saved => {
                 self.panel = None;
@@ -369,6 +490,10 @@ impl Downloader {
                 self.focus.focus(window, cx);
                 self.message(t("saved"), cx);
             }
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(menu) = &mut self.status_menu {
+            menu.update(&self.library, &self.index, self.offline.is_some());
         }
         cx.notify();
     }
@@ -405,17 +530,25 @@ impl Downloader {
         apply(settings, cx);
     }
 
+    fn end_selection(&mut self) {
+        self.selecting = false;
+        self.selected.clear();
+    }
+
     fn select(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_selection();
         self.inspect(None, cx);
         self.filter = filter;
         self.highlight = None;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         if filter == Filter::Feeds && self.feeds.unloaded() {
-            self.load_feed(crate::feeds::BUILTINS[0].1.into(), cx);
+            self.refresh_feed(cx);
         }
         if filter == Filter::Media {
             self.check_tools(cx);
             self.media.input.update(cx, |s, cx| s.focus(window, cx));
+        } else if filter == Filter::Torrents {
+            self.discovery.input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             self.focus.focus(window, cx);
         }
@@ -442,7 +575,8 @@ impl Downloader {
         match panel {
             Panel::New => {
                 self.destination = self.library.settings.directory.clone();
-                self.add_paused = false;
+                self.start = Start::Now;
+                self.set_time(None, window, cx);
                 self.mirrors = false;
                 self.torrent = None;
                 self.links.update(cx, |s, cx| {
@@ -455,9 +589,30 @@ impl Downloader {
             }
             Panel::Settings => {
                 self.draft = self.library.settings.clone();
-                self.limit.update(cx, |s, cx| {
-                    s.set_value(self.draft.limit_kib.to_string(), window, cx)
-                });
+                self.options.load(&self.draft, window, cx);
+            }
+            Panel::RemoveSelected => self.targets.clone_from(&self.selected),
+            Panel::Schedule | Panel::ScheduleMedia => {
+                self.start = Start::Scheduled;
+                let mut at = None;
+                if panel == Panel::Schedule {
+                    self.targets = self
+                        .library
+                        .tasks
+                        .iter()
+                        .filter(|task| self.selected.contains(&task.id) && task.can_schedule())
+                        .map(|task| task.id)
+                        .collect();
+                    if self.targets.len() == 1 {
+                        at = self
+                            .library
+                            .tasks
+                            .iter()
+                            .find(|task| self.targets.contains(&task.id))
+                            .and_then(|task| task.scheduled_at);
+                    }
+                }
+                self.set_time(at, window, cx);
             }
             _ => (),
         }
@@ -472,6 +627,10 @@ impl Downloader {
             self.appearance(&self.library.settings, window, cx);
         }
         self.panel = None;
+        self.targets.clear();
+        if !self.selecting {
+            self.selected.clear();
+        }
         self.torrent_request = None;
         self.error = None;
         self.focus.focus(window, cx);
@@ -508,37 +667,67 @@ impl Downloader {
         cx.notify();
     }
 
+    // Submission and rendering must agree about which fields are applicable,
+    // including when a pasted or redirected magnet replaces a direct link.
+    fn torrent_input(&self, cx: &App) -> bool {
+        self.torrent.is_some()
+            || self.links.read(cx).value().lines().any(|s| {
+                s.trim()
+                    .get(..7)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
+            })
+    }
+
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting || self.torrent_request.is_some() {
             return;
         }
         self.error = None;
+        let scheduled_at = if matches!(
+            self.panel,
+            Some(Panel::New | Panel::Schedule | Panel::ScheduleMedia)
+        ) && self.start == Start::Scheduled
+        {
+            match crate::schedule::parse(&self.start_time.read(cx).value()) {
+                Ok(at) => Some(at),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         match self.panel {
+            None if self.filter == Filter::Torrents => self.search_torrents(cx),
             None if self.filter == Filter::Media => {
                 if self.media.preview.is_some() {
-                    self.add_media(cx);
+                    self.add_media(None, cx);
                 } else {
                     self.analyze(cx);
                 }
             }
             Some(Panel::New) => {
                 self.submitting = true;
+                let torrent = self.torrent_input(cx);
                 self.send(
                     Command::Add(Batch {
                         links: self.links.read(cx).value().to_string(),
-                        name: if self.torrent.is_some() {
+                        name: if torrent {
                             String::new()
                         } else {
                             self.filename.read(cx).value().to_string()
                         },
-                        checksum: if self.torrent.is_some() {
+                        checksum: if torrent {
                             String::new()
                         } else {
                             self.checksum.read(cx).value().to_string()
                         },
                         directory: self.destination.clone(),
-                        paused: self.add_paused,
-                        mirrors: self.mirrors,
+                        paused: self.start == Start::Paused,
+                        scheduled_at,
+                        mirrors: !torrent && self.mirrors,
                         torrent: self.torrent.clone(),
                         video: None,
                         clips: Vec::new(),
@@ -547,16 +736,24 @@ impl Downloader {
                     cx,
                 );
             }
-            Some(Panel::Settings) => {
-                let value = self.limit.read(cx).value();
-                if let Ok(limit) = value.trim().parse::<u32>() {
-                    self.draft.limit_kib = limit;
+            Some(Panel::About) => self.check_updates(cx),
+            Some(Panel::Settings) => match self.options.read(&self.draft, cx) {
+                Ok(settings) => {
                     self.submitting = true;
-                    self.send(Command::Configure(self.draft.clone()), cx);
-                } else {
-                    self.error = Some(t("limit_error").into());
+                    self.send(Command::Configure(settings), cx);
                 }
+                Err(error) => self.error = Some(error.to_string()),
+            },
+            Some(Panel::RemoveSelected | Panel::Schedule) => {
+                let action = if self.panel == Some(Panel::RemoveSelected) {
+                    BulkAction::Remove
+                } else {
+                    BulkAction::Schedule(scheduled_at)
+                };
+                self.submitting = true;
+                self.send(Command::Bulk(action, self.targets.clone()), cx);
             }
+            Some(Panel::ScheduleMedia) => self.add_media(scheduled_at, cx),
             Some(Panel::ClearHistory) => {
                 self.submitting = true;
                 let ids = self.history.clear.clone();
@@ -575,18 +772,23 @@ impl Downloader {
     fn inspect(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
         if self.inspected != id {
             self.inspected = id;
+            self.show_trackers = false;
             self.send(Command::Inspect(id), cx);
             cx.notify();
         }
     }
 
     fn load_torrent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.review_torrent(move || crate::torrent::Torrent::read(&path), window, cx)
+        self.review_torrent(
+            move || crate::torrent::Torrent::read(&path).map(crate::feeds::Review::File),
+            window,
+            cx,
+        )
     }
 
     fn review_torrent(
         &mut self,
-        read: impl FnOnce() -> anyhow::Result<crate::torrent::Torrent> + Send + 'static,
+        read: impl FnOnce() -> anyhow::Result<crate::feeds::Review> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -611,8 +813,17 @@ impl Downloader {
                     return;
                 }
                 match result {
-                    Ok(meta) => {
-                        app.torrent = Some(meta.into());
+                    Ok(review) => {
+                        match review {
+                            crate::feeds::Review::File(meta) => app.torrent = Some(meta.into()),
+                            crate::feeds::Review::Magnet(link) => {
+                                app.torrent = None;
+                                for input in [&app.filename, &app.checksum] {
+                                    input.update(cx, |s, cx| s.set_value("", w, cx));
+                                }
+                                app.links.update(cx, |s, cx| s.set_value(link, w, cx));
+                            }
+                        }
                         app.error = None;
                         app.mirrors = false;
                         app.modal_focus.focus(w, cx);
@@ -705,6 +916,7 @@ impl Render for Downloader {
         };
         let p = Palette::new(settings);
         let compact = window.viewport_size().width < px(980.);
+        let short = window.viewport_size().height < px(690.);
         let modal = self.panel.is_some();
         row()
             .relative()
@@ -724,14 +936,22 @@ impl Render for Downloader {
                     app.show(Panel::Settings, w, cx);
                 }
             }))
+            .on_action(cx.listener(|app, _: &About, w, cx| app.about(false, w, cx)))
+            .on_action(cx.listener(|app, _: &CheckUpdates, w, cx| app.about(true, w, cx)))
             .on_action(cx.listener(|app, _: &Find, w, cx| {
                 if app.panel.is_none() {
                     let input = match app.filter {
                         Filter::Media => &app.media.input,
+                        Filter::Torrents => &app.discovery.input,
                         Filter::Feeds => &app.feeds.search,
                         _ => &app.search,
                     };
                     input.update(cx, |s, cx| s.focus(w, cx));
+                }
+            }))
+            .on_action(cx.listener(|app, _: &FindTorrents, w, cx| {
+                if app.panel.is_none() {
+                    app.select(Filter::Torrents, w, cx);
                 }
             }))
             .on_action(cx.listener(|app, _: &ShowHistory, w, cx| {
@@ -740,10 +960,20 @@ impl Render for Downloader {
                 }
             }))
             .on_action(cx.listener(|app, _: &Confirm, w, cx| app.confirm(w, cx)))
+            .on_action(cx.listener(|_app, _: &CloseWindow, w, _cx| {
+                #[cfg(target_os = "macos")]
+                if _app.status_menu.is_some() && status_menu::hide(w, _cx) {
+                    return;
+                }
+                w.remove_window();
+            }))
             .capture_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
                     if app.panel.is_some() {
                         app.close(w, cx);
+                    } else if app.selecting {
+                        app.end_selection();
+                        cx.notify();
                     } else {
                         app.select(app.filter, w, cx);
                     }
@@ -751,8 +981,8 @@ impl Render for Downloader {
                 }
             }))
             .child(self.sidebar(p, compact, cx))
-            .child(self.content(p, compact, cx))
-            .when(modal, |root| root.child(self.dialog(p, cx)))
+            .child(self.content(p, compact, window.viewport_size().width, cx))
+            .when(modal, |root| root.child(self.dialog(p, short, cx)))
             .when_some(self.toast.clone(), |root, value| {
                 root.child(
                     center()
