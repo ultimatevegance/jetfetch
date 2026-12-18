@@ -1,4 +1,4 @@
-export const version = "1.0.0";
+export const version = "1.1.0";
 const base = "https://github.com/ultimatevegance/jetfetch/releases";
 export const release = base + "/tag/v" + version;
 export const asset = file => base + "/download/v" + version + "/" + file;

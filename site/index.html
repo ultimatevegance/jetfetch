@@ -5,13 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#060914">
-  <meta name="description" content="JetFetch is a native download manager for files, torrents and video on macOS, Windows and Linux.">
-  <meta property="og:title" content="JetFetch | Downloads at full speed">
-  <meta property="og:image" content="https://ultimatevegance.github.io/jetfetch/screens/dashboard.webp">
-  <meta property="og:description" content="Follow each transfer live, inspect torrent pieces and choose video quality before you download.">
-  <title>JetFetch | Downloads at full speed</title>
+  <meta name="description" content="Search torrents, choose 4K films and schedule downloads in one free app for macOS, Windows and Linux.">
+  <meta property="og:title" content="JetFetch v1.1.0 | Find it. Download it.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ultimatevegance.github.io/jetfetch/">
+  <meta property="og:image" content="https://ultimatevegance.github.io/jetfetch/screens/collections.webp">
+  <meta property="og:image:alt" content="JetFetch showing featured collections by cover in Subscriptions">
+  <meta property="og:description" content="Search across torrent sources, switch between available 4K, 1080p and 720p editions, and schedule downloads on macOS, Windows and Linux.">
+  <title>JetFetch v1.1.0 | Find it. Download it.</title>
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="./wing.webp">
+  <link rel="preload" as="image" href="./posters/charge.webp">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./main.js"></script>
 </head>
@@ -21,7 +24,9 @@
   <header class="wrap">
     <a href="#top" id="top" class="brand"><img src="./mark.svg" width="38" height="38" alt="">JetFetch</a>
     <nav>
+      <a href="#speed" data-t="speed">Speed</a>
       <a href="#tour" data-t="tour">Product tour</a>
+      <a href="#features" data-t="featuresNav">Features</a>
       <a href="#chrome">Chrome</a>
       <a href="#install" data-t="setup">Download</a>
     </nav>
@@ -44,60 +49,200 @@
     </div>
   </header>
   <main id="main">
-    <section class="hero wrap">
-      <h1><span data-t="first">Downloads at</span><br><span data-t="second">full speed.</span></h1>
-      <p data-t="intro">A free, native download manager for files, torrents and video on macOS, Windows and Linux.</p>
-      <div class="cta">
-        <a class="button button--primary button--lg" href="#install"><span data-icon="download-simple"></span><span data-t="get">Get JetFetch</span></a>
-        <a class="button button--outline button--lg" href="#tour"><span data-t="explore">Explore the app</span><span data-icon="arrow-down"></span></a>
+    <section class="hero wrap" id="discover">
+      <div class="hero-copy">
+        <h1><span data-t="first">Find it.</span><br><span data-t="second">Download it.</span></h1>
+        <p data-t="intro">Search torrents, choose 4K films and schedule downloads in one free app for macOS, Windows and Linux.</p>
+        <div class="cta">
+          <a class="button button--primary button--lg" href="#install"><span data-icon="download-simple"></span><span data-t="get">Get JetFetch</span> <span data-version>v1.1.0</span></a>
+          <a class="button button--outline button--lg" href="#tour"><span data-t="explore">Explore the app</span><span data-icon="arrow-down"></span></a>
+        </div>
+      </div>
+      <div class="cinema" role="group" data-label="demo">
+        <div class="wall">
+          <div class="posters">
+            <img src="./posters/coffee-run.webp" alt="" fetchpriority="low">
+            <img src="./posters/sintel.webp" alt="" fetchpriority="low">
+            <img src="./posters/wing-it.webp" alt="" fetchpriority="low">
+            <img src="./posters/spring.webp" alt="" fetchpriority="low">
+            <button data-film="tears-of-steel" aria-pressed="false"><img src="./posters/tears-of-steel.webp" alt="Tears of Steel"></button>
+            <button data-film="charge" aria-pressed="true"><img src="./posters/charge.webp" alt="Charge" fetchpriority="high"></button>
+            <button data-film="sprite-fright" aria-pressed="false"><img src="./posters/sprite-fright.webp" alt="Sprite Fright"></button>
+            <button data-film="big-buck-bunny" aria-pressed="false"><img src="./posters/big-buck-bunny.webp" alt="Big Buck Bunny"></button>
+            <img src="./posters/caminandes-3.webp" alt="" fetchpriority="low">
+            <img src="./posters/cosmos-laundromat.webp" alt="" fetchpriority="low">
+            <img src="./posters/glass-half.webp" alt="" fetchpriority="low">
+            <img src="./posters/elephants-dream.webp" alt="" fetchpriority="low">
+          </div>
+        </div>
+        <div class="film-preview">
+          <div class="film-info">
+            <span class="film-name" aria-live="polite">
+              <a id="film-page" href="https://studio.blender.org/projects/charge/"><strong id="film-title">Charge</strong><span data-icon="arrow-up-right"></span></a>
+              <span id="film-size">MP4 · 183 MiB</span>
+            </span>
+            <div class="qualities" role="group" data-label="quality">
+              <button data-quality="4K" aria-pressed="true">4K</button>
+              <button data-quality="1080p" aria-pressed="false">1080p</button>
+              <button data-quality="720p" aria-pressed="false">720p</button>
+            </div>
+          </div>
+          <div class="demo-control">
+            <span data-t="demo">Download demo</span>
+            <div class="demo-track" role="progressbar" data-label="demo" aria-valuenow="0"><span></span></div>
+            <span id="demo-percent" aria-hidden="true">0%</span>
+            <button class="play" id="film-play" data-label="play"><span data-icon="play"></span></button>
+          </div>
+        </div>
+        <a class="speed-link" href="#speed"><span data-icon="chart"></span><span data-t="speedDemo">Transfer speed</span><span data-icon="arrow-down"></span></a>
       </div>
     </section>
-    <section id="tour" class="wrap" data-label="tour">
+    <section id="speed" aria-labelledby="speed-title">
+      <div class="speed-panel">
+        <div class="wing" aria-hidden="true"></div>
+        <div class="wrap speed-stage">
+          <h2 id="speed-title" data-t="speedTitle">A minute of downloads.</h2>
+          <div class="rate" aria-hidden="true"><span id="reading">6.5</span><span>MiB/s</span></div>
+          <div class="trace">
+            <svg viewBox="0 0 1200 200" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="water" x1="0" x2="0" y1="0" y2="1">
+                  <stop stop-color="currentColor" stop-opacity=".42"/>
+                  <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="stream">
+                  <stop stop-color="#1f79ff"/>
+                  <stop offset=".56" stop-color="#16afff"/>
+                  <stop offset="1" stop-color="currentColor"/>
+                </linearGradient>
+                <path id="curve" vector-effect="non-scaling-stroke" fill="none"/>
+              </defs>
+              <use href="#curve" stroke="#a9dfff" stroke-width="1.5" opacity=".26"/>
+              <g id="played">
+                <path id="area" fill="url(#water)"/>
+                <use href="#curve" stroke="url(#stream)" stroke-width="3"/>
+              </g>
+            </svg>
+            <span class="head" aria-hidden="true"></span>
+            <input type="range" min="0" max="60" value="60" data-label="seek" id="seek">
+          </div>
+          <div class="time" aria-hidden="true"><span>0:00</span><span>0:15</span><span>0:30</span><span>0:45</span><span>1:00</span></div>
+          <div class="sample">
+            <p data-t="sample">Local test with three downloads. Your speed depends on the server and your connection.</p>
+            <button class="inline-link" id="speed-play"><span data-icon="replay"></span><span data-t="replay">Replay</span></button>
+            <a class="inline-link" href="#discover"><span data-icon="cards"></span><span data-t="wall">Cover wall</span></a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="tour" class="wrap" aria-labelledby="tour-title">
+      <div class="section-heading">
+        <h2 id="tour-title" data-t="inside">Inside JetFetch.</h2>
+        <div class="rotation"></div>
+      </div>
       <div class="gallery-tools">
-        <div class="view-switch scroll" id="views" role="group" data-label="screens">
-          <button data-screen="dashboard" aria-pressed="true"><span data-icon="chart-line-up"></span><span data-t="dashboard">Dashboard</span></button>
-          <button data-screen="queue" aria-pressed="false"><span data-icon="stack-simple"></span><span data-t="queue">Queue</span></button>
-          <button data-screen="torrent" aria-pressed="false"><span data-icon="squares-four"></span><span data-t="torrent">Torrents</span></button>
-          <button data-screen="video" aria-pressed="false"><span data-icon="play-circle"></span><span data-t="video">Video</span></button>
+        <div class="view-switch" id="views" role="group" data-label="screens">
+          <button data-screen="dashboard" aria-pressed="true"><span data-icon="squares-four"></span><span data-t="dashboard">Dashboard</span></button>
+          <button data-screen="search" aria-pressed="false"><span data-icon="search"></span><span data-t="search">Search</span></button>
+          <button data-screen="collections" aria-pressed="false"><span data-icon="cards"></span><span data-t="collections">Featured</span></button>
           <button data-screen="feeds" aria-pressed="false"><span data-icon="rss"></span><span data-t="feeds">Feeds</span></button>
+          <button data-screen="queue" aria-pressed="false"><span data-icon="stack-simple"></span><span data-t="queue">Queue</span></button>
+          <button data-screen="torrent" aria-pressed="false"><span data-icon="share-network"></span><span data-t="torrent">Torrents</span></button>
+          <button data-screen="video" aria-pressed="false"><span data-icon="film-slate"></span><span data-t="video">Video</span></button>
           <button data-screen="history" aria-pressed="false"><span data-icon="history"></span><span data-t="history">History</span></button>
         </div>
         <button class="button button--ghost button--icon-only zoom" id="expand" data-label="zoom"><span data-icon="magnifying-glass-plus"></span></button>
       </div>
       <figure>
         <button class="screen" id="screen" data-label="zoom">
-          <img width="2240" height="1486" fetchpriority="high" id="preview" src="./screens/dashboard.webp" alt="JetFetch live download chart and file distribution">
+          <img width="2240" height="1486" loading="lazy" decoding="async" id="preview" alt="JetFetch live download chart and file distribution">
         </button>
-        <figcaption id="caption" aria-live="polite">Watch transfer speeds change by the second. Review completed bytes across seven or thirty days.</figcaption>
+        <figcaption>
+          <span id="caption" aria-live="off">Watch transfer speeds change by the second. Review completed bytes across seven or thirty days.</span>
+        </figcaption>
       </figure>
     </section>
-    <section class="features wrap">
-      <div>
-        <h2 data-t="features">Fine control over every transfer.</h2>
-        <p data-t="engine">A Rust interface built with GPUI keeps the queue responsive while aria2 transfers files in the background.</p>
+    <section id="search" class="story wrap" aria-labelledby="search-title">
+      <div class="story-copy">
+        <div class="story-label"><span data-icon="search"></span><span data-t="discovery">Torrent search and subscriptions</span></div>
+        <h2 id="search-title" data-t="findTitle">Six sources. One search.</h2>
+        <p data-t="findText"></p>
+        <div id="sources-preview" class="view-switch" role="group" data-label="discovery">
+          <button data-source="search" aria-pressed="true"><span data-t="search">Search</span></button>
+          <button data-source="collections" aria-pressed="false"><span data-t="collections">Featured</span></button>
+          <button data-source="feeds" aria-pressed="false"><span data-t="feeds">Feeds</span></button>
+        </div>
       </div>
-      <div class="details">
-        <details open>
-          <summary><span data-t="segments">Parallel transfers and mirrors</span><span data-icon="caret-down"></span></summary>
-          <p data-t="segmentsText"></p>
-        </details>
-        <details>
-          <summary><span data-t="restore">Resume and verify files</span><span data-icon="caret-down"></span></summary>
-          <p data-t="restoreText"></p>
-        </details>
-        <details>
-          <summary><span data-t="peer">BitTorrent and subscriptions</span><span data-icon="caret-down"></span></summary>
-          <p data-t="peerText"></p>
-        </details>
-        <details>
-          <summary><span data-t="streams">Video and audio formats</span><span data-icon="caret-down"></span></summary>
-          <p data-t="streamsText"></p>
-          <a class="inline-link" href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md"><span data-t="sites"></span><span data-icon="arrow-up-right"></span></a>
-        </details>
-        <details>
-          <summary><span data-t="glass">Native window effects</span><span data-icon="caret-down"></span></summary>
-          <p data-t="glassText"></p>
-        </details>
+      <button class="detail-shot" data-shot="search">
+        <span class="crop"><img width="2240" height="1486" loading="lazy" decoding="async" alt=""></span>
+        <span data-icon="magnifying-glass-plus"></span>
+      </button>
+    </section>
+    <section id="torrent" class="story wrap" aria-labelledby="torrent-title">
+      <div class="story-copy">
+        <div class="story-label"><span data-icon="share-network"></span>BitTorrent</div>
+        <h2 id="torrent-title" data-t="piecesTitle">See each piece arrive.</h2>
+        <p data-t="piecesText"></p>
+      </div>
+      <button class="detail-shot" data-shot="torrent">
+        <span class="crop"><img width="2240" height="1486" loading="lazy" decoding="async" alt=""></span>
+        <span data-icon="magnifying-glass-plus"></span>
+      </button>
+    </section>
+    <section id="video" class="story wrap" aria-labelledby="video-title">
+      <div class="story-copy">
+        <div class="story-label"><span data-icon="film-slate"></span><span data-t="video">Video</span></div>
+        <h2 id="video-title" data-t="mediaTitle">Keep the video, or just the audio.</h2>
+        <p data-t="mediaText"></p>
+        <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#video"><span data-t="mediaSetup">Set up video downloads</span><span data-icon="arrow-up-right"></span></a>
+      </div>
+      <div class="video-art">
+        <img class="film-print" width="320" height="452" src="./posters/big-buck-bunny.webp" loading="lazy" alt="">
+        <button class="detail-shot" data-shot="video">
+          <span class="crop"><img width="2240" height="1486" loading="lazy" decoding="async" alt=""></span>
+          <span data-icon="magnifying-glass-plus"></span>
+        </button>
+      </div>
+    </section>
+    <section id="features" class="features wrap" aria-labelledby="features-title">
+      <div class="section-heading">
+        <h2 id="features-title" data-t="features">Fine control over every transfer.</h2>
+        <div class="rotation"></div>
+      </div>
+      <p data-t="engine">Open torrent search or pause and resume downloads from the macOS menu bar or Windows system tray.</p>
+      <div class="feature-stage">
+        <div class="feature-choices" role="group" data-label="featuresNav">
+          <button data-feature="discovery" aria-pressed="true"><span data-icon="search"></span><span data-t="discovery"></span></button>
+          <button data-feature="schedule" aria-pressed="false"><span data-icon="history"></span><span data-t="schedule"></span></button>
+          <button data-feature="peer" aria-pressed="false"><span data-icon="share-network"></span><span data-t="peer"></span></button>
+          <button data-feature="segments" aria-pressed="false"><span data-icon="stack-simple"></span><span data-t="segments"></span></button>
+          <button data-feature="proxy" aria-pressed="false"><span data-icon="globe-simple"></span><span data-t="proxy"></span></button>
+          <button data-feature="restore" aria-pressed="false"><span data-icon="download-simple"></span><span data-t="restore"></span></button>
+          <button data-feature="streams" aria-pressed="false"><span data-icon="film-slate"></span><span data-t="streams"></span></button>
+          <button data-feature="glass" aria-pressed="false"><span data-icon="sun"></span><span data-t="glass"></span></button>
+        </div>
+        <select id="feature-select" data-label="featuresNav"></select>
+        <div class="feature-preview">
+          <div class="feature-art" aria-hidden="true">
+            <img width="320" height="208" loading="lazy" data-art="search" src="../assets/search.svg" alt="">
+            <img width="320" height="208" loading="lazy" data-art="timer" src="../assets/history.svg" alt="" hidden>
+            <img width="320" height="208" loading="lazy" data-art="file" src="../assets/inbox.svg" alt="" hidden>
+            <img width="320" height="208" loading="lazy" data-art="media" src="../assets/media.svg" alt="" hidden>
+          </div>
+          <div class="feature-text" aria-live="off">
+            <div data-panel="discovery" data-illustration="search" class="current"><h3 data-t="discovery"></h3><p data-t="discoveryText"></p></div>
+            <div data-panel="schedule" data-illustration="timer"><h3 data-t="schedule"></h3><p data-t="scheduleText"></p></div>
+            <div data-panel="peer" data-illustration="file"><h3 data-t="peer"></h3><p data-t="peerText"></p></div>
+            <div data-panel="segments" data-illustration="media"><h3 data-t="segments"></h3><p data-t="segmentsText"></p></div>
+            <div data-panel="proxy" data-illustration="search"><h3 data-t="proxy"></h3><p data-t="proxyText"></p></div>
+            <div data-panel="restore" data-illustration="timer"><h3 data-t="restore"></h3><p data-t="restoreText"></p></div>
+            <div data-panel="streams" data-illustration="media">
+              <h3 data-t="streams"></h3><p data-t="streamsText"></p>
+              <a class="inline-link" href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md"><span data-t="sites"></span><span data-icon="arrow-up-right"></span></a>
+            </div>
+            <div data-panel="glass" data-illustration="file"><h3 data-t="glass"></h3><p data-t="glassText"></p></div>
+          </div>
+        </div>
       </div>
     </section>
     <section id="chrome" class="wrap">
@@ -107,13 +252,13 @@
           <span class="chrome-icon" data-icon="google-chrome-logo"></span>
           <h2 data-t="browser">From Chrome to your queue.</h2>
           <p data-t="browserText"></p>
-          <a class="button button--primary button--lg chrome-download" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-icon="download-simple"></span><span data-t="downloadExtension"></span></a>
+          <a class="button button--primary button--lg chrome-download" href="https://github.com/ultimatevegance/jetfetch/releases/download/v1.1.0/JetFetch-Chrome.zip"><span data-icon="download-simple"></span><span data-t="downloadExtension"></span></a>
           <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#chrome"><span data-t="connect">Connect Chrome</span><span data-icon="arrow-up-right"></span></a>
         </div>
       </div>
     </section>
     <section id="install" class="wrap">
-      <h2><span data-t="install">Get JetFetch</span> <span data-version>v1.0.0</span></h2>
+      <h2><span data-t="install">Get JetFetch</span> <span data-version>v1.1.0</span></h2>
       <p data-t="installText"></p>
       <div class="platform">
         <div class="view-switch" id="systems" role="group" data-label="platform">
@@ -127,13 +272,14 @@
             <p id="dependency"></p>
           </div>
           <div class="build-links">
-            <a id="primary" class="button button--primary button--lg" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-icon="download-simple"></span><span data-package>Download</span></a>
-            <a id="alternate" class="inline-link" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-package>Other packages</span><span data-icon="download-simple"></span></a>
+            <a id="primary" class="button button--primary button--lg" href="https://github.com/ultimatevegance/jetfetch/releases/tag/v1.1.0"><span data-icon="download-simple"></span><span data-package>Download</span></a>
+            <a id="alternate" class="inline-link" href="https://github.com/ultimatevegance/jetfetch/releases/tag/v1.1.0"><span data-package>Other packages</span><span data-icon="download-simple"></span></a>
           </div>
         </div>
         <div class="release-notes">
-          <a class="inline-link" id="release" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-t="notes">Release notes</span><span data-icon="arrow-up-right"></span></a>
-          <a class="inline-link" id="sums" href="https://github.com/ultimatevegance/jetfetch/releases/latest"><span data-t="checksums">SHA-256 checksums</span><span data-icon="download-simple"></span></a>
+          <a class="inline-link" id="release" href="https://github.com/ultimatevegance/jetfetch/releases/tag/v1.1.0"><span data-t="notes">Release notes</span><span data-icon="arrow-up-right"></span></a>
+          <a class="inline-link" id="sums" href="https://github.com/ultimatevegance/jetfetch/releases/download/v1.1.0/SHA256SUMS.txt"><span data-t="checksums">SHA-256 checksums</span><span data-icon="download-simple"></span></a>
+          <a class="inline-link" id="sources" href="https://github.com/ultimatevegance/jetfetch/releases/download/v1.1.0/JetFetch-engine-sources.tar.gz"><span data-t="sources">Engine sources</span><span data-icon="download-simple"></span></a>
           <a class="inline-link" href="https://github.com/ultimatevegance/jetfetch#run-from-source"><span data-t="compile">Build from source</span><span data-icon="arrow-up-right"></span></a>
         </div>
       </div>
@@ -145,11 +291,23 @@
     <a data-t="docs" href="https://github.com/ultimatevegance/jetfetch#readme">Documentation</a>
     <a data-t="issues" href="https://github.com/ultimatevegance/jetfetch/issues">Report an issue</a>
     <a href="https://github.com/ultimatevegance/jetfetch">GitHub</a>
+    <small id="credit"><span data-t="artwork"></span> © Blender Foundation · <a href="https://studio.blender.org/films/">Blender Studio</a> · <a href="https://studio.blender.org/remixing/">CC BY</a></small>
   </footer>
+  <template id="rotation-controls">
+    <button class="rotate-toggle" data-label="stopRotation">
+      <span></span>
+      <svg viewBox="0 0 44 44" fill="none" aria-hidden="true">
+        <circle cx="22" cy="22" r="20" stroke="currentColor" stroke-width="2" pathLength="1" stroke-dasharray="1" stroke-linecap="round"/>
+      </svg>
+    </button>
+    <button class="previous" data-label="previous"><span data-icon="previous"></span></button>
+    <span class="counter" aria-hidden="true"></span>
+    <button class="next" data-label="next"><span data-icon="next"></span></button>
+  </template>
   <dialog id="lightbox">
     <button id="close" class="button button--icon-only button--secondary" data-label="close"><span data-icon="x"></span></button>
     <img id="large" width="2240" height="1486" alt="">
   </dialog>
-  <noscript><a href="https://github.com/ultimatevegance/jetfetch/releases/latest">Download the latest JetFetch release</a></noscript>
+  <noscript><a href="https://github.com/ultimatevegance/jetfetch/releases/tag/v1.1.0">Download JetFetch v1.1.0</a></noscript>
 </body>
 </html>
