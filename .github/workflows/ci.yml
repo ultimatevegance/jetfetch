@@ -35,6 +35,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python3 scripts/check_locales.py
       - run: node scripts/test_extension.mjs
+      - name: Verify desktop icons and license against the pinned Phosphor package
+        run: |
+          npm ci --prefix site --ignore-scripts --omit=optional
+          node scripts/sync_icons.mjs --check
       - run: zip -q -r JetFetch-Chrome.zip extension scripts/register_chrome.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -121,6 +125,14 @@ jobs:
           lipo -archs target/jetfetch-universal | grep -w arm64
           lipo -archs target/jetfetch-universal | grep -w x86_64
           JETFETCH_DISTRIBUTION=1 bash scripts/package-macos.sh target/jetfetch-universal
+      - name: Verify the universal bundle, icon and notices
+        if: runner.os == 'macOS'
+        run: |
+          resources=dist/JetFetch.app/Contents/Resources
+          iconutil -c iconset "$resources/JetFetch.icns" -o "$RUNNER_TEMP/JetFetch.iconset"
+          sips -g pixelWidth "$RUNNER_TEMP/JetFetch.iconset/icon_512x512@2x.png" | grep -F 'pixelWidth: 1024'
+          cmp "$resources/Licenses/PHOSPHOR.txt" packaging/PHOSPHOR.txt
+          cmp "$resources/Licenses/DEPENDENCIES.txt" packaging/DEPENDENCIES.txt
       - name: Package and verify the Linux desktop application
         if: runner.os == 'Linux'
         run: |

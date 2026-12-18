@@ -26,6 +26,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(PAYLOAD)
 
 
+def windows_reopen(app, binary, env):
+    """Close just this installation's main window, then relaunch its profile."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.IsWindow.argtypes = [wintypes.HWND]
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    windows = []
+
+    @enum_proc
+    def collect(hwnd, _):
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == app.pid and user.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, len(title))
+            if title.value == "JetFetch":
+                windows.append(hwnd)
+        return True
+
+    def wait_for(check, description):
+        for _ in range(150):
+            if app.poll() is not None:
+                raise RuntimeError(f"JetFetch exited during {description}: {app.returncode}")
+            if check():
+                return
+            time.sleep(0.1)
+        raise TimeoutError(description)
+
+    wait_for(lambda: user.EnumWindows(collect, 0) and windows, "showing the installed window")
+    hwnd, = windows
+    if not user.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+        raise ctypes.WinError(ctypes.get_last_error())
+    wait_for(lambda: user.IsWindow(hwnd) and not user.IsWindowVisible(hwnd), "hiding to the tray")
+    subprocess.run([binary], env=env, check=True, timeout=15)
+    wait_for(lambda: user.IsWindowVisible(hwnd), "restoring the original window on relaunch")
+    print("Verified Windows close to tray and second-launch restore", flush=True)
+
+
 def run(binary, root, url):
     profile = root / "profile"
     profile.mkdir()
@@ -59,6 +104,8 @@ def run(binary, root, url):
         assert app.poll() is None
         if sys.platform == "linux":
             subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "JetFetch"], check=True)
+        elif sys.platform == "win32":
+            windows_reopen(app, binary, env)
         print("Verified packaged app, local transfer, SHA-256 and history", flush=True)
     finally:
         if app.poll() is None:
